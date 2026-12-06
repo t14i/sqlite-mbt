@@ -133,10 +133,9 @@ int32_t sqlite_bind_double(sqlite3_stmt* stmt, int32_t idx, double value) {
 }
 
 int32_t sqlite_bind_text(sqlite3_stmt* stmt, int32_t idx, moonbit_bytes_t text) {
-    char* text_str = bytes_to_cstring(text);
-    int rc = sqlite3_bind_text(stmt, idx, text_str, -1, SQLITE_TRANSIENT);
-    free(text_str);
-    return rc;
+    sqlite3_uint64 length = (sqlite3_uint64)Moonbit_array_length(text);
+    return sqlite3_bind_text64(stmt, idx, (const char*)text, length,
+                               SQLITE_TRANSIENT, SQLITE_UTF8);
 }
 
 // Step to next row. 100=SQLITE_ROW (has data), 101=SQLITE_DONE (finished)

@@ -426,3 +426,21 @@ test "sqlite_close reports busy and retains the connection for retry" {
   sqlite_finalize(stmt) |> ignore
   assert_eq(sqlite_close(db), SQLITE_OK)
 }
+
+///|
+test "native SQLite text binding retains bytes after NUL" {
+  let db = Database::open_checked(":memory:").unwrap()
+  let stmt = db.prepare_checked("SELECT ?1, typeof(?1), hex(?1)").unwrap()
+  stmt.bind_checked(1, Text(b"a\x00b")).unwrap()
+  assert_true(stmt.step_checked() is Ok(Row))
+  assert_eq(stmt.column_text(0), b"a\x00b")
+  assert_eq(stmt.column_text(1), b"text")
+  assert_eq(stmt.column_text(2), b"610062")
+  stmt.reset_checked().unwrap()
+  stmt.bind_checked(1, Text(b"")).unwrap()
+  assert_true(stmt.step_checked() is Ok(Row))
+  assert_eq(stmt.column_text(0), b"")
+  assert_eq(stmt.column_text(1), b"text")
+  stmt.finalize_checked().unwrap()
+  db.close_checked().unwrap()
+}
