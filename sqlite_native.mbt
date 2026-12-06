@@ -338,7 +338,7 @@ pub const SQLITE_LIMIT_TRIGGER_DEPTH : Int = 10
 
 ///|
 fn cstring(s : String) -> Bytes {
-  @encoding.encode(UTF8, s)
+  @utf8.encode(s)
 }
 
 // High-level API
@@ -514,7 +514,7 @@ pub fn Statement::column_name(self : Statement, col : Int) -> String {
     return ""
   }
   let bytes = sqlite_column_name(self.stmt, col)
-  @encoding.decoder(UTF8).decode_lossy(bytes[:])
+  @utf8.decode_lossy(bytes[:])
 }
 
 ///|

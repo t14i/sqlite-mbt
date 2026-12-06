@@ -3,16 +3,12 @@
 
 ///|
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  @encoding.decode_to(b[:], sb, encoding=UTF8) catch {
-    _ => ()
-  }
-  sb.to_string()
+  @utf8.decode_lossy(b[:])
 }
 
 ///|
 fn str_to_bytes(s : String) -> Bytes {
-  @encoding.encode(UTF8, s)
+  @utf8.encode(s)
 }
 
 ///|
@@ -61,7 +57,7 @@ test "basic: select multiple rows" {
   while stmt.step() {
     names.push(bytes_to_str(stmt.column_text(0)))
   }
-  inspect(names, content="[\"Alice\", \"Bob\", \"Charlie\"]")
+  assert_eq(names, ["Alice", "Bob", "Charlie"])
   stmt.finalize()
   db.close()
 }

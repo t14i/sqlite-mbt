@@ -10,7 +10,7 @@ extern "js" fn new_database_sync(
   path : String,
   opts : JsAny,
 ) -> NodeDatabaseSync =
-  #| (path, opts) => new (require("node:sqlite").DatabaseSync)(path, opts)
+  #| (path, opts) => new (process.getBuiltinModule("node:sqlite").DatabaseSync)(path, opts)
 
 ///|
 pub fn NodeDatabaseSync::new(
@@ -59,7 +59,7 @@ extern "js" fn to_any_stmt(v : NodeStatementSync) -> JsAny =
 
 ///|
 #borrow(v)
-extern "js" fn from_any_array(v : JsAny) -> Array[JsAny] =
+extern "js" fn from_any_array(v : JsAny) -> FixedArray[JsAny] =
   #| (v) => v
 
 ///|
@@ -78,7 +78,7 @@ pub fn NodeStatementSync::run(
 pub fn NodeStatementSync::all(
   self : NodeStatementSync,
   anonymous_parameters? : Array[JsAny] = [],
-) -> Array[JsAny] {
+) -> FixedArray[JsAny] {
   let args = js_new_array()
   for param in anonymous_parameters {
     js_array_push(args, param)
@@ -87,7 +87,7 @@ pub fn NodeStatementSync::all(
 }
 
 ///|
-pub fn NodeStatementSync::columns(self : NodeStatementSync) -> Array[JsAny] {
+pub fn NodeStatementSync::columns(self : NodeStatementSync) -> FixedArray[JsAny] {
   from_any_array(js_call0(to_any_stmt(self), "columns"))
 }
 
@@ -150,7 +150,7 @@ fn any_to_bytes(value : JsAny) -> Bytes {
 priv struct StatementState {
   stmt : NodeStatementSync
   mut bound : Array[SqlValue]
-  mut rows : Array[JsAny]
+  mut rows : FixedArray[JsAny]
   mut row_index : Int
   mut current_row : JsAny?
   mut done : Bool
