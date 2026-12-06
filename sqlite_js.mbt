@@ -10,7 +10,7 @@ extern "js" fn new_database_sync(
   path : String,
   opts : JsAny,
 ) -> NodeDatabaseSync =
-  #| (path, opts) => new (require("node:sqlite").DatabaseSync)(path, opts)
+  #| (path, opts) => new (process.getBuiltinModule("node:sqlite").DatabaseSync)(path, opts)
 
 ///|
 pub fn NodeDatabaseSync::new(
@@ -59,7 +59,7 @@ extern "js" fn to_any_stmt(v : NodeStatementSync) -> JsAny =
 
 ///|
 #borrow(v)
-extern "js" fn from_any_array(v : JsAny) -> Array[JsAny] =
+extern "js" fn from_any_array(v : JsAny) -> FixedArray[JsAny] =
   #| (v) => v
 
 ///|
@@ -83,12 +83,12 @@ pub fn NodeStatementSync::all(
   for param in anonymous_parameters {
     js_array_push(args, param)
   }
-  from_any_array(js_apply(to_any_stmt(self), "all", args))
+  Array::from_fixed_array(from_any_array(js_apply(to_any_stmt(self), "all", args)))
 }
 
 ///|
 pub fn NodeStatementSync::columns(self : NodeStatementSync) -> Array[JsAny] {
-  from_any_array(js_call0(to_any_stmt(self), "columns"))
+  Array::from_fixed_array(from_any_array(js_call0(to_any_stmt(self), "columns")))
 }
 
 // High-level API compatible with native

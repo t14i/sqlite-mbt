@@ -61,7 +61,7 @@ test "basic: select multiple rows" {
   while stmt.step() {
     names.push(bytes_to_str(stmt.column_text(0)))
   }
-  inspect(names, content="[\"Alice\", \"Bob\", \"Charlie\"]")
+  assert_eq(names, ["Alice", "Bob", "Charlie"])
   stmt.finalize()
   db.close()
 }
