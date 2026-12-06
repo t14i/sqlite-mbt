@@ -149,6 +149,7 @@ fn any_to_bytes(value : JsAny) -> Bytes {
 ///|
 priv struct StatementState {
   stmt : NodeStatementSync
+  owner : Database
   mut bound : Array[SqlValue]
   mut rows : Array[JsAny]
   mut row_index : Int
@@ -157,8 +158,8 @@ priv struct StatementState {
 }
 
 ///|
-fn statement_state_new(stmt : NodeStatementSync) -> StatementState {
-  { stmt, bound: [], rows: [], row_index: 0, current_row: None, done: false }
+fn statement_state_new(stmt : NodeStatementSync, owner : Database) -> StatementState {
+  { stmt, owner, bound: [], rows: [], row_index: 0, current_row: None, done: false }
 }
 
 ///|
@@ -179,29 +180,81 @@ fn statement_reset_state(state : StatementState) -> Unit {
 }
 
 ///|
+priv struct JsSqliteError {
+  extended_code : Int
+  message : Bytes
+}
+
+///|
+extern "js" fn catch_sqlite_error(action : () -> Unit) -> JsAny =
+  #| (action) => {
+  #|   try {
+  #|     action();
+  #|     return null;
+  #|   } catch (error) {
+  #|     const code = Number.isInteger(error?.errcode) ? error.errcode : 1;
+  #|     return {code, message: String(error?.message ?? error)};
+  #|   }
+  #| }
+
+///|
+fn[T] sqlite_attempt(action : () -> T) -> Result[T, JsSqliteError] {
+  let mut value = None
+  let error = catch_sqlite_error(fn() { value = Some(action()) })
+  if is_nullish(error) {
+    Ok(value.unwrap())
+  } else {
+    Err({
+      extended_code: from_any_int(js_get(error, "code")),
+      message: string_to_bytes(from_any_string(js_get(error, "message"))),
+    })
+  }
+}
+
+///|
 pub struct Database {
   priv db : NodeDatabaseSync
+  priv mut last_error : JsSqliteError?
+}
+
+///|
+fn[T] Database::attempt(self : Database, action : () -> T) -> T? {
+  match sqlite_attempt(action) {
+    Ok(value) => {
+      self.last_error = None
+      Some(value)
+    }
+    Err(error) => {
+      self.last_error = Some(error)
+      None
+    }
+  }
 }
 
 ///|
 pub fn Database::open(path : String) -> Database? {
-  Some({ db: NodeDatabaseSync::new(path, returnArrays=true) })
+  match sqlite_attempt(fn() { NodeDatabaseSync::new(path, returnArrays=true) }) {
+    Ok(db) => Some({ db, last_error: None })
+    Err(_) => None
+  }
 }
 
 ///|
 pub fn Database::close(self : Database) -> Unit {
-  self.db.close()
+  self.attempt(fn() { self.db.close() }) |> ignore
 }
 
 ///|
 pub fn Database::exec(self : Database, sql : String) -> Bool {
-  self.db.exec(sql)
-  true
+  self.attempt(fn() { self.db.exec(sql) }) is Some(_)
 }
 
 ///|
 pub fn Database::prepare(self : Database, sql : String) -> Statement? {
-  Some({ state: statement_state_new(self.db.prepare(sql)) })
+  match self.attempt(fn() { self.db.prepare(sql) }) {
+    Some(stmt) => Some({ state: statement_state_new(stmt, self) })
+    None => None
+  }
 }
 
 ///|
@@ -211,20 +264,23 @@ pub fn Database::query(self : Database, sql : String) -> Statement? {
 
 ///|
 pub fn Database::errcode(self : Database) -> Int {
-  let _ = self
-  0
+  self.extended_errcode() & 255
 }
 
 ///|
 pub fn Database::errmsg(self : Database) -> Bytes {
-  let _ = self
-  string_to_bytes("")
+  match self.last_error {
+    Some(error) => error.message
+    None => b""
+  }
 }
 
 ///|
 pub fn Database::extended_errcode(self : Database) -> Int {
-  let _ = self
-  0
+  match self.last_error {
+    Some(error) => error.extended_code
+    None => 0
+  }
 }
 
 ///|
@@ -338,9 +394,16 @@ pub fn Statement::step(self : Statement) -> Bool {
     return false
   }
   if self.state.row_index == 0 && self.state.rows.length() == 0 {
-    self.state.rows = self.state.stmt.all(
-      anonymous_parameters=statement_bound_params(self.state),
-    )
+    match self.state.owner.attempt(fn() {
+      self.state.stmt.all(anonymous_parameters=statement_bound_params(self.state))
+    }) {
+      Some(rows) => self.state.rows = rows
+      None => {
+        self.state.done = true
+        self.state.current_row = None
+        return false
+      }
+    }
   }
   if self.state.row_index < self.state.rows.length() {
     let row = self.state.rows[self.state.row_index]
@@ -356,10 +419,11 @@ pub fn Statement::step(self : Statement) -> Bool {
 
 ///|
 pub fn Statement::execute(self : Statement) -> Bool {
-  self.state.stmt.run(anonymous_parameters=statement_bound_params(self.state))
-  |> ignore
+  let changed = self.state.owner.attempt(fn() {
+    self.state.stmt.run(anonymous_parameters=statement_bound_params(self.state))
+  })
   statement_reset_state(self.state)
-  true
+  changed is Some(_)
 }
 
 ///|
@@ -394,18 +458,21 @@ pub fn Statement::column_text(self : Statement, col : Int) -> Bytes {
 
 ///|
 pub fn Statement::column_count(self : Statement) -> Int {
-  self.state.stmt.columns().length()
+  match self.state.owner.attempt(fn() { self.state.stmt.columns() }) {
+    Some(columns) => columns.length()
+    None => 0
+  }
 }
 
 ///|
 /// Return the declared name of the `col`-th column in the result set.
 /// Returns "" when `col` is out of range. Mirrors sqlite3_column_name.
 pub fn Statement::column_name(self : Statement, col : Int) -> String {
-  let cols = self.state.stmt.columns()
-  if col < 0 || col >= cols.length() {
-    return ""
+  match self.state.owner.attempt(fn() { self.state.stmt.columns() }) {
+    Some(columns) if col >= 0 && col < columns.length() =>
+      from_any_string(js_get(columns[col], "name"))
+    _ => ""
   }
-  from_any_string(js_get(cols[col], "name"))
 }
 
 ///|
