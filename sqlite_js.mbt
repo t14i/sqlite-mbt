@@ -44,6 +44,11 @@ fn call_checked(
 }
 
 ///|
+#borrow(item)
+extern "js" fn iterator_done(item : JsAny) -> Bool =
+  #| (item) => item.done === true
+
+///|
 #borrow(v)
 extern "js" fn from_any_array(v : JsAny) -> FixedArray[JsAny] =
   #| (v) => v
@@ -103,8 +108,7 @@ priv struct StatementState {
   mut stmt : JsAny?
   owner : Database
   bound : Array[SqlValue]
-  mut rows : FixedArray[JsAny]
-  mut row_index : Int32
+  mut cursor : JsAny?
   mut current_row : JsAny?
   mut done : Bool
 }
@@ -115,8 +119,7 @@ fn statement_state_new(stmt : JsAny, owner : Database) -> StatementState {
     stmt: Some(stmt),
     owner,
     bound: [],
-    rows: [],
-    row_index: 0,
+    cursor: None,
     current_row: None,
     done: false,
   }
@@ -131,10 +134,23 @@ fn statement_bound_params(state : StatementState) -> FixedArray[JsAny] {
 
 ///|
 fn statement_reset_state(state : StatementState) -> Unit {
-  state.rows = []
-  state.row_index = 0
+  state.cursor = None
   state.current_row = None
   state.done = false
+}
+
+///|
+fn StatementState::finish_cursor(self : StatementState) -> Result[Unit, SqliteError] {
+  match self.cursor {
+    Some(cursor) => match self.owner.state.record(call_checked(cursor, "return", [])) {
+      Ok(_) => {
+        self.cursor = None
+        Ok(())
+      }
+      Err(error) => Err(error)
+    }
+    None => Ok(())
+  }
 }
 
 ///|
@@ -377,33 +393,40 @@ pub struct Statement {
 }
 
 ///|
-pub fn Statement::step_checked(
-  self : Statement,
-) -> Result[StepResult, SqliteError] {
-  if self.state.stmt is None {
-    return self.state.owner.state.record(Err(closed_error()))
+pub fn Statement::step_checked(self : Statement) -> Result[StepResult, SqliteError] {
+  let state = self.state
+  if state.stmt is None {
+    return state.owner.state.record(Err(closed_error()))
   }
-  if self.state.done {
+  if state.done {
     return Ok(Done)
   }
-  if self.state.row_index == 0 && self.state.rows.length() == 0 {
-    match self.state.call("all", statement_bound_params(self.state)) {
-      Ok(rows) => self.state.rows = from_any_array(rows)
-      Err(error) => {
-        self.state.done = true
-        return Err(error)
+  let cursor = match state.cursor {
+    Some(cursor) => cursor
+    None =>
+      match state.call("iterate", statement_bound_params(state)) {
+        Ok(cursor) => {
+          state.cursor = Some(cursor)
+          cursor
+        }
+        Err(error) => return Err(error)
       }
-    }
   }
-  if self.state.row_index < self.state.rows.length() {
-    let row = self.state.rows[self.state.row_index]
-    self.state.row_index = self.state.row_index + 1
-    self.state.current_row = Some(row)
-    Ok(Row)
-  } else {
-    self.state.done = true
-    self.state.current_row = None
-    Ok(Done)
+  state.current_row = None
+  match state.owner.state.record(call_checked(cursor, "next", [])) {
+    Ok(item) =>
+      if iterator_done(item) {
+        state.cursor = None
+        state.done = true
+        Ok(Done)
+      } else {
+        state.current_row = Some(js_get(item, "value"))
+        Ok(Row)
+      }
+    Err(error) => {
+      state.done = true
+      Err(error)
+    }
   }
 }
 
@@ -416,6 +439,9 @@ pub fn Statement::step(self : Statement) -> Bool {
 pub fn Statement::execute_checked(
   self : Statement,
 ) -> Result[Unit, SqliteError] {
+  if self.state.cursor is Some(_) {
+    return self.state.owner.state.record(Err(sqlite_error(21, b"Reset the active SQLite cursor before execute")))
+  }
   let result = self.state
     .call("run", statement_bound_params(self.state))
     .map(fn(_) { () })
@@ -530,8 +556,13 @@ pub fn Statement::reset_checked(self : Statement) -> Result[Unit, SqliteError] {
   if self.state.stmt is None {
     return self.state.owner.state.record(Err(closed_error()))
   }
-  statement_reset_state(self.state)
-  self.state.owner.state.record(Ok(()))
+  match self.state.finish_cursor() {
+    Ok(_) => {
+      statement_reset_state(self.state)
+      self.state.owner.state.record(Ok(()))
+    }
+    Err(error) => Err(error)
+  }
 }
 
 ///|
@@ -540,16 +571,18 @@ pub fn Statement::reset(self : Statement) -> Unit {
 }
 
 ///|
-pub fn Statement::finalize_checked(
-  self : Statement,
-) -> Result[Unit, SqliteError] {
+pub fn Statement::finalize_checked(self : Statement) -> Result[Unit, SqliteError] {
   if self.state.stmt is None {
     return Ok(())
   }
-  statement_reset_state(self.state)
-  self.state.stmt = None
-  self.state.owner.state.statements -= 1
-  self.state.owner.state.record(Ok(()))
+  match self.reset_checked() {
+    Ok(_) => {
+      self.state.stmt = None
+      self.state.owner.state.statements -= 1
+      Ok(())
+    }
+    Err(error) => Err(error)
+  }
 }
 
 ///|
