@@ -67,3 +67,62 @@ test "Node bound SQLite INTEGER preserves all signed Int64 bits" {
     query.reset()
   }
 }
+
+///|
+extern "js" fn count_sqlite_row_reads(db : NodeDatabaseSync) -> () -> Int =
+  #| (db) => {
+  #|   let reads = 0;
+  #|   db.function("counted", {useBigIntArguments: true}, (value) => {
+  #|     reads++;
+  #|     return value;
+  #|   });
+  #|   return () => reads;
+  #| }
+
+///|
+test "Node step evaluates one row at a time and releases a partly read statement" {
+  let db = Database::open(":memory:").unwrap()
+  defer db.close()
+  assert_true(db.exec("CREATE TABLE sample (n INTEGER PRIMARY KEY)"))
+  assert_true(db.exec("INSERT INTO sample VALUES (1), (2), (3)"))
+  let reads = count_sqlite_row_reads(db.db)
+  let query = db.prepare("SELECT counted(n) FROM sample ORDER BY n").unwrap()
+  assert_eq(reads(), 0)
+  for count in [1, 2, 3] {
+    assert_true(query.step())
+    assert_eq(query.column_int(0), count)
+    assert_eq(reads(), count)
+  }
+  assert_false(query.step())
+  assert_false(query.step())
+  assert_eq(reads(), 3)
+
+  query.reset()
+  assert_true(query.step())
+  assert_eq(query.column_int(0), 1)
+  assert_eq(reads(), 4)
+  query.reset()
+  assert_true(query.step())
+  assert_eq(query.column_int(0), 1)
+  assert_eq(reads(), 5)
+  query.finalize()
+  assert_eq(reads(), 5)
+  assert_true(db.exec("DROP TABLE sample"))
+}
+
+///|
+test "Node reports a SQLite error when its iterator reaches the failing row" {
+  let db = Database::open(":memory:").unwrap()
+  defer db.close()
+  let query = db
+    .prepare("SELECT 1 UNION ALL SELECT abs(-9223372036854775808)")
+    .unwrap()
+  assert_true(query.step())
+  assert_eq(query.column_int(0), 1)
+  assert_false(query.step())
+  assert_eq(db.errcode(), 1)
+  assert_true(db.errmsg().length() > 0)
+  assert_true(query.column(0) is Null)
+  query.finalize()
+  assert_eq(db.errcode(), 1)
+}

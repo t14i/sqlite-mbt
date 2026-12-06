@@ -41,6 +41,18 @@ pub fn NodeDatabaseSync::prepare(
 }
 
 ///|
+fn NodeDatabaseSync::prepare_values(
+  self : NodeDatabaseSync,
+  sql : String,
+) -> NodeStatementSync {
+  let stmt = self.prepare(sql)
+  let value = to_any_stmt(stmt)
+  js_call1(value, "setReturnArrays", to_any_bool(true)) |> ignore
+  js_call1(value, "setReadBigInts", to_any_bool(true)) |> ignore
+  stmt
+}
+
+///|
 extern "js" fn to_any_node_db(v : NodeDatabaseSync) -> JsAny =
   #| (v) => v
 
@@ -63,15 +75,20 @@ extern "js" fn from_any_array(v : JsAny) -> FixedArray[JsAny] =
   #| (v) => v
 
 ///|
+fn sqlite_arguments(parameters : Array[JsAny]) -> JsAny {
+  let args = js_new_array()
+  for parameter in parameters {
+    js_array_push(args, parameter)
+  }
+  args
+}
+
+///|
 pub fn NodeStatementSync::run(
   self : NodeStatementSync,
   anonymous_parameters? : Array[JsAny] = [],
 ) -> JsAny {
-  let args = js_new_array()
-  for param in anonymous_parameters {
-    js_array_push(args, param)
-  }
-  js_apply(to_any_stmt(self), "run", args)
+  js_apply(to_any_stmt(self), "run", sqlite_arguments(anonymous_parameters))
 }
 
 ///|
@@ -79,10 +96,7 @@ pub fn NodeStatementSync::all(
   self : NodeStatementSync,
   anonymous_parameters? : Array[JsAny] = [],
 ) -> Array[JsAny] {
-  let args = js_new_array()
-  for param in anonymous_parameters {
-    js_array_push(args, param)
-  }
+  let args = sqlite_arguments(anonymous_parameters)
   Array::from_fixed_array(from_any_array(js_apply(to_any_stmt(self), "all", args)))
 }
 
@@ -150,15 +164,14 @@ priv struct StatementState {
   stmt : NodeStatementSync
   owner : Database
   mut bound : Array[SqlValue]
-  mut rows : Array[JsAny]
-  mut row_index : Int
+  mut cursor : JsAny?
   mut current_row : JsAny?
   mut done : Bool
 }
 
 ///|
 fn statement_state_new(stmt : NodeStatementSync, owner : Database) -> StatementState {
-  { stmt, owner, bound: [], rows: [], row_index: 0, current_row: None, done: false }
+  { stmt, owner, bound: [], cursor: None, current_row: None, done: false }
 }
 
 ///|
@@ -171,11 +184,20 @@ fn statement_bound_params(state : StatementState) -> Array[JsAny] {
 }
 
 ///|
-fn statement_reset_state(state : StatementState) -> Unit {
-  state.rows = []
-  state.row_index = 0
+fn statement_reset_state(state : StatementState) -> Bool {
   state.current_row = None
+  if state.cursor is Some(cursor) {
+    match sqlite_attempt(fn() { js_call0(cursor, "return") |> ignore }) {
+      Ok(_) => state.cursor = None
+      Err(error) => {
+        state.owner.last_error = Some(error)
+        state.done = true
+        return false
+      }
+    }
+  }
   state.done = false
+  true
 }
 
 ///|
@@ -250,13 +272,7 @@ pub fn Database::exec(self : Database, sql : String) -> Bool {
 
 ///|
 pub fn Database::prepare(self : Database, sql : String) -> Statement? {
-  match self.attempt(fn() {
-    let stmt = self.db.prepare(sql)
-    let value = to_any_stmt(stmt)
-    js_call1(value, "setReturnArrays", to_any_bool(true)) |> ignore
-    js_call1(value, "setReadBigInts", to_any_bool(true)) |> ignore
-    stmt
-  }) {
+  match self.attempt(fn() { self.db.prepare_values(sql) }) {
     Some(stmt) => Some({ state: statement_state_new(stmt, self) })
     None => None
   }
@@ -289,36 +305,28 @@ pub fn Database::extended_errcode(self : Database) -> Int {
 }
 
 ///|
-pub fn Database::changes(self : Database) -> Int {
-  match self.prepare("SELECT changes()") {
-    Some(stmt) => {
-      let mut result = 0
-      if stmt.step() {
-        result = stmt.column_int(0)
+fn Database::scalar_int64(self : Database, sql : String) -> Int64 {
+  match self.attempt(fn() {
+    let stmt = self.db.prepare_values(sql)
+    js_call0(to_any_stmt(stmt), "get")
+  }) {
+    Some(row) if !is_nullish(row) =>
+      match any_to_sql_value(js_get_index(row, 0)) {
+        Int64(value) => value
+        _ => 0L
       }
-      stmt.finalize()
-      result
-    }
-    None => 0
+    _ => 0L
   }
 }
 
 ///|
+pub fn Database::changes(self : Database) -> Int {
+  self.scalar_int64("SELECT changes()").to_int()
+}
+
+///|
 pub fn Database::last_insert_rowid(self : Database) -> Int64 {
-  match self.prepare("SELECT last_insert_rowid()") {
-    Some(stmt) => {
-      let mut result : Int64 = 0L
-      if stmt.step() {
-        result = match stmt.column(0) {
-          Int64(value) => value
-          _ => 0L
-        }
-      }
-      stmt.finalize()
-      result
-    }
-    None => 0L
-  }
+  self.scalar_int64("SELECT last_insert_rowid()")
 }
 
 ///|
@@ -336,17 +344,7 @@ pub fn Database::get_autocommit(self : Database) -> Bool {
 
 ///|
 pub fn Database::total_changes(self : Database) -> Int {
-  match self.prepare("SELECT total_changes()") {
-    Some(stmt) => {
-      let mut result = 0
-      if stmt.step() {
-        result = stmt.column_int(0)
-      }
-      stmt.finalize()
-      result
-    }
-    None => 0
-  }
+  self.scalar_int64("SELECT total_changes()").to_int()
 }
 
 // Transaction API
@@ -397,41 +395,60 @@ pub struct Statement {
 }
 
 ///|
+#borrow(result)
+extern "js" fn cursor_done(result : JsAny) -> Bool =
+  #| (result) => result.done
+
+///|
 pub fn Statement::step(self : Statement) -> Bool {
-  if self.state.done {
+  let state = self.state
+  if state.done {
     return false
   }
-  if self.state.row_index == 0 && self.state.rows.length() == 0 {
-    match self.state.owner.attempt(fn() {
-      self.state.stmt.all(anonymous_parameters=statement_bound_params(self.state))
-    }) {
-      Some(rows) => self.state.rows = rows
-      None => {
-        self.state.done = true
-        self.state.current_row = None
-        return false
+  let cursor = match state.cursor {
+    Some(cursor) => cursor
+    None => {
+      let arguments = sqlite_arguments(statement_bound_params(state))
+      match state.owner.attempt(fn() {
+        js_apply(to_any_stmt(state.stmt), "iterate", arguments)
+      }) {
+        Some(cursor) => {
+          state.cursor = Some(cursor)
+          cursor
+        }
+        None => {
+          state.done = true
+          return false
+        }
       }
     }
   }
-  if self.state.row_index < self.state.rows.length() {
-    let row = self.state.rows[self.state.row_index]
-    self.state.row_index = self.state.row_index + 1
-    self.state.current_row = Some(row)
-    true
-  } else {
-    self.state.done = true
-    self.state.current_row = None
-    false
+  state.current_row = None
+  match state.owner.attempt(fn() { js_call0(cursor, "next") }) {
+    Some(result) if !cursor_done(result) => {
+      state.current_row = Some(js_get(result, "value"))
+      true
+    }
+    Some(_) => {
+      state.cursor = None
+      state.done = true
+      false
+    }
+    None => {
+      state.done = true
+      false
+    }
   }
 }
 
 ///|
 pub fn Statement::execute(self : Statement) -> Bool {
-  let changed = self.state.owner.attempt(fn() {
+  if !statement_reset_state(self.state) {
+    return false
+  }
+  self.state.owner.attempt(fn() {
     self.state.stmt.run(anonymous_parameters=statement_bound_params(self.state))
-  })
-  statement_reset_state(self.state)
-  changed is Some(_)
+  }) is Some(_)
 }
 
 ///|
@@ -512,12 +529,12 @@ pub fn Statement::column(self : Statement, col : Int) -> SqlValue {
 
 ///|
 pub fn Statement::reset(self : Statement) -> Unit {
-  statement_reset_state(self.state)
+  statement_reset_state(self.state) |> ignore
 }
 
 ///|
 pub fn Statement::finalize(self : Statement) -> Unit {
-  statement_reset_state(self.state)
+  statement_reset_state(self.state) |> ignore
 }
 
 ///|
