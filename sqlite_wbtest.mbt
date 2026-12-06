@@ -5,7 +5,7 @@
 test "sqlite_open_close" {
   let db = sqlite_open(cstring(":memory:"))
   assert_false(sqlite_is_null(db) == 1)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -13,7 +13,7 @@ test "sqlite_exec" {
   let db = sqlite_open(cstring(":memory:"))
   let rc = sqlite_exec(db, cstring("CREATE TABLE t (id INTEGER)"))
   assert_eq(rc, SQLITE_OK)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -28,12 +28,12 @@ test "sqlite_bind_int" {
   let _ = sqlite_bind_int(stmt, 1, 100)
   let _ = sqlite_bind_int(stmt, 2, 42)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT value FROM t WHERE id = 100"))
   assert_eq(sqlite_step(stmt2), SQLITE_ROW)
   assert_eq(sqlite_column_int(stmt2, 0), 42)
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -47,13 +47,13 @@ test "sqlite_bind_text" {
   let _ = sqlite_bind_int(stmt, 1, 1)
   let _ = sqlite_bind_text(stmt, 2, cstring("hello"))
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT name FROM t WHERE id = 1"))
   assert_eq(sqlite_step(stmt2), SQLITE_ROW)
   let got_column_text = sqlite_column_text(stmt2, 0)
-  assert_eq(@encoding.decoder(UTF8).decode_lossy(got_column_text[:]), "hello")
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  assert_eq(@utf8.decode_lossy(got_column_text[:]), "hello")
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -63,15 +63,15 @@ test "sqlite_reset" {
   let stmt = sqlite_prepare(db, cstring("INSERT INTO t (id) VALUES (?)"))
   let _ = sqlite_bind_int(stmt, 1, 1)
   let _ = sqlite_step(stmt)
-  sqlite_reset(stmt)
+  sqlite_reset(stmt) |> ignore
   let _ = sqlite_bind_int(stmt, 1, 2)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT COUNT(*) FROM t"))
   let _ = sqlite_step(stmt2)
   assert_eq(sqlite_column_int(stmt2, 0), 2)
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -85,13 +85,13 @@ test "sqlite_bind_double" {
   let _ = sqlite_bind_int(stmt, 1, 1)
   let _ = sqlite_bind_double(stmt, 2, 3.14)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT value FROM t WHERE id = 1"))
   assert_eq(sqlite_step(stmt2), SQLITE_ROW)
   let val = sqlite_column_double(stmt2, 0)
   assert_true(val > 3.13 && val < 3.15)
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -105,12 +105,12 @@ test "sqlite_bind_null" {
   let _ = sqlite_bind_int(stmt, 1, 1)
   let _ = sqlite_bind_null(stmt, 2)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT value FROM t WHERE id = 1"))
   assert_eq(sqlite_step(stmt2), SQLITE_ROW)
   assert_eq(sqlite_column_type(stmt2, 0), SQLITE_NULL)
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -125,12 +125,12 @@ test "sqlite_int64" {
   let large_val : Int64 = 9223372036854775807L
   let _ = sqlite_bind_int64(stmt, 2, large_val)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT value FROM t WHERE id = 1"))
   assert_eq(sqlite_step(stmt2), SQLITE_ROW)
   assert_eq(sqlite_column_int64(stmt2, 0), large_val)
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -145,14 +145,14 @@ test "sqlite_bind_blob" {
   let blob_data = cstring("binary\u{0000}data")
   let _ = sqlite_bind_blob(stmt, 2, blob_data)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT data FROM t WHERE id = 1"))
   assert_eq(sqlite_step(stmt2), SQLITE_ROW)
   let got_blob = sqlite_column_blob(stmt2, 0)
   assert_true(sqlite_column_bytes(stmt2, 0) > 0)
   assert_eq(got_blob, blob_data)
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -173,8 +173,8 @@ test "sqlite_column_type" {
   assert_eq(sqlite_column_type(stmt, 2), SQLITE_TEXT)
   assert_eq(sqlite_column_type(stmt, 3), SQLITE_BLOB)
   assert_eq(sqlite_column_type(stmt, 4), SQLITE_NULL)
-  sqlite_finalize(stmt)
-  sqlite_close(db)
+  sqlite_finalize(stmt) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -189,8 +189,8 @@ test "sqlite_column_count_and_name" {
   let _ = sqlite_column_name(stmt, 0)
   let _ = sqlite_column_name(stmt, 1)
   let _ = sqlite_column_name(stmt, 2)
-  sqlite_finalize(stmt)
-  sqlite_close(db)
+  sqlite_finalize(stmt) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -203,16 +203,16 @@ test "sqlite_changes_and_last_insert_rowid" {
   let stmt = sqlite_prepare(db, cstring("INSERT INTO t (value) VALUES (?)"))
   let _ = sqlite_bind_int(stmt, 1, 100)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   assert_eq(sqlite_changes(db), 1)
   assert_eq(sqlite_last_insert_rowid(db), 1L)
   let stmt2 = sqlite_prepare(db, cstring("INSERT INTO t (value) VALUES (?)"))
   let _ = sqlite_bind_int(stmt2, 1, 200)
   let _ = sqlite_step(stmt2)
-  sqlite_finalize(stmt2)
+  sqlite_finalize(stmt2) |> ignore
   assert_eq(sqlite_changes(db), 1)
   assert_eq(sqlite_last_insert_rowid(db), 2L)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -226,16 +226,16 @@ test "sqlite_clear_bindings" {
   let _ = sqlite_bind_int(stmt, 1, 1)
   let _ = sqlite_bind_int(stmt, 2, 100)
   let _ = sqlite_clear_bindings(stmt)
-  sqlite_reset(stmt)
+  sqlite_reset(stmt) |> ignore
   let _ = sqlite_bind_int(stmt, 1, 2)
   let _ = sqlite_bind_int(stmt, 2, 200)
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
+  sqlite_finalize(stmt) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT value FROM t WHERE id = 2"))
   assert_eq(sqlite_step(stmt2), SQLITE_ROW)
   assert_eq(sqlite_column_int(stmt2, 0), 200)
-  sqlite_finalize(stmt2)
-  sqlite_close(db)
+  sqlite_finalize(stmt2) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -252,7 +252,7 @@ test "sqlite_extended_errcode_and_errstr" {
   let _ = sqlite_errstr(errcode)
   let _ = sqlite_errstr(ext_errcode)
   let _ = sqlite_errstr(SQLITE_OK)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -260,7 +260,7 @@ test "sqlite_busy_timeout" {
   let db = sqlite_open(cstring(":memory:"))
   let rc = sqlite_busy_timeout(db, 1000)
   assert_eq(rc, SQLITE_OK)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -271,7 +271,7 @@ test "sqlite_get_autocommit" {
   assert_eq(sqlite_get_autocommit(db), 0)
   let _ = sqlite_exec(db, cstring("COMMIT"))
   assert_true(sqlite_get_autocommit(db) != 0)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -285,7 +285,7 @@ test "sqlite_total_changes" {
   assert_eq(sqlite_total_changes(db), 3)
   let _ = sqlite_exec(db, cstring("DELETE FROM t WHERE id = 2"))
   assert_eq(sqlite_total_changes(db), 4)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -294,8 +294,8 @@ test "sqlite_sql" {
   let sql_text = "SELECT * FROM sqlite_master"
   let stmt = sqlite_prepare(db, cstring(sql_text))
   let _ = sqlite_sql(stmt)
-  sqlite_finalize(stmt)
-  sqlite_close(db)
+  sqlite_finalize(stmt) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -303,14 +303,14 @@ test "sqlite_bind_parameter_count" {
   let db = sqlite_open(cstring(":memory:"))
   let stmt1 = sqlite_prepare(db, cstring("SELECT 1"))
   assert_eq(sqlite_bind_parameter_count(stmt1), 0)
-  sqlite_finalize(stmt1)
+  sqlite_finalize(stmt1) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("SELECT ?, ?"))
   assert_eq(sqlite_bind_parameter_count(stmt2), 2)
-  sqlite_finalize(stmt2)
+  sqlite_finalize(stmt2) |> ignore
   let stmt3 = sqlite_prepare(db, cstring("SELECT ?, ?, ?, ?, ?"))
   assert_eq(sqlite_bind_parameter_count(stmt3), 5)
-  sqlite_finalize(stmt3)
-  sqlite_close(db)
+  sqlite_finalize(stmt3) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -319,14 +319,14 @@ test "sqlite_stmt_readonly" {
   let _ = sqlite_exec(db, cstring("CREATE TABLE t (id INTEGER)"))
   let stmt1 = sqlite_prepare(db, cstring("SELECT * FROM t"))
   assert_true(sqlite_stmt_readonly(stmt1) != 0)
-  sqlite_finalize(stmt1)
+  sqlite_finalize(stmt1) |> ignore
   let stmt2 = sqlite_prepare(db, cstring("INSERT INTO t VALUES (1)"))
   assert_eq(sqlite_stmt_readonly(stmt2), 0)
-  sqlite_finalize(stmt2)
+  sqlite_finalize(stmt2) |> ignore
   let stmt3 = sqlite_prepare(db, cstring("UPDATE t SET id = 2"))
   assert_eq(sqlite_stmt_readonly(stmt3), 0)
-  sqlite_finalize(stmt3)
-  sqlite_close(db)
+  sqlite_finalize(stmt3) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -347,8 +347,8 @@ test "sqlite_bind_parameter_name_and_index" {
   let _ = sqlite_bind_int(stmt, id_idx, 100)
   let _ = sqlite_bind_text(stmt, value_idx, cstring("test"))
   let _ = sqlite_step(stmt)
-  sqlite_finalize(stmt)
-  sqlite_close(db)
+  sqlite_finalize(stmt) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -357,7 +357,7 @@ test "sqlite_db_filename_and_readonly" {
   let _ = sqlite_db_filename(db, cstring("main"))
   let is_readonly = sqlite_db_readonly(db, cstring("main"))
   assert_eq(is_readonly, 0)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -371,8 +371,8 @@ test "sqlite_expanded_sql" {
   let _ = sqlite_bind_int(stmt, 1, 42)
   let _ = sqlite_bind_text(stmt, 2, cstring("test"))
   let _ = sqlite_expanded_sql(stmt)
-  sqlite_finalize(stmt)
-  sqlite_close(db)
+  sqlite_finalize(stmt) |> ignore
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -384,7 +384,7 @@ test "sqlite_open_v2" {
   )
   assert_false(sqlite_is_null(db) == 1)
   let _ = sqlite_exec(db, cstring("CREATE TABLE t (id INTEGER)"))
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }
 
 ///|
@@ -396,5 +396,5 @@ test "sqlite_limit" {
   assert_true(sql_limit > 0)
   let column_limit = sqlite_limit(db, SQLITE_LIMIT_COLUMN, -1)
   assert_true(column_limit > 0)
-  sqlite_close(db)
+  sqlite_close(db) |> ignore
 }

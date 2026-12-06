@@ -1,95 +1,52 @@
-// Node.js SQLite bindings
+// Node.js SQLite bindings.
 
 ///|
-#external
-pub type NodeDatabaseSync
+extern "js" fn node_sqlite_constructor() -> JsAny =
+  #| () => process.getBuiltinModule("node:sqlite").DatabaseSync
 
 ///|
-#borrow(path, opts)
-extern "js" fn new_database_sync(
-  path : String,
-  opts : JsAny,
-) -> NodeDatabaseSync =
-  #| (path, opts) => new (require("node:sqlite").DatabaseSync)(path, opts)
+let default_sqlite_constructor : JsAny = node_sqlite_constructor()
 
 ///|
-pub fn NodeDatabaseSync::new(
-  path : String,
-  returnArrays? : Bool = false,
-) -> NodeDatabaseSync {
-  let opts = js_new_object()
-  js_set(opts, "returnArrays", to_any_bool(returnArrays))
-  new_database_sync(path, opts)
+#borrow(target, method, args)
+extern "js" fn sqlite_js_call(
+  target : JsAny,
+  method : String,
+  args : FixedArray[JsAny],
+) -> JsAny =
+  #| (target, method, args) => {
+  #|   try {
+  #|     return {value: method === "" ? new target(...args) : Reflect.apply(target[method], target, args)};
+  #|   } catch (error) {
+  #|     const code = Number.isInteger(error?.errcode) ? error.errcode : 21;
+  #|     return {failure: true, code, message: String(error?.message ?? error)};
+  #|   }
+  #| }
+
+///|
+fn call_checked(
+  target : JsAny,
+  method : String,
+  args : FixedArray[JsAny],
+) -> Result[JsAny, SqliteError] {
+  let result = sqlite_js_call(target, method, args)
+  if is_nullish(js_get(result, "failure")) {
+    Ok(js_get(result, "value"))
+  } else {
+    let code = from_any_int(js_get(result, "code"))
+    Err(
+      sqlite_error(
+        code,
+        string_to_bytes(from_any_string(js_get(result, "message"))),
+      ),
+    )
+  }
 }
-
-///|
-pub fn NodeDatabaseSync::close(self : NodeDatabaseSync) -> Unit {
-  js_call0(to_any_node_db(self), "close") |> ignore
-}
-
-///|
-pub fn NodeDatabaseSync::exec(self : NodeDatabaseSync, sql : String) -> Unit {
-  js_call1(to_any_node_db(self), "exec", to_any_string(sql)) |> ignore
-}
-
-///|
-pub fn NodeDatabaseSync::prepare(
-  self : NodeDatabaseSync,
-  sql : String,
-) -> NodeStatementSync {
-  from_any_stmt(js_call1(to_any_node_db(self), "prepare", to_any_string(sql)))
-}
-
-///|
-extern "js" fn to_any_node_db(v : NodeDatabaseSync) -> JsAny =
-  #| (v) => v
 
 ///|
 #borrow(v)
-extern "js" fn from_any_stmt(v : JsAny) -> NodeStatementSync =
+extern "js" fn from_any_array(v : JsAny) -> FixedArray[JsAny] =
   #| (v) => v
-
-///|
-#external
-pub type NodeStatementSync
-
-///|
-extern "js" fn to_any_stmt(v : NodeStatementSync) -> JsAny =
-  #| (v) => v
-
-///|
-#borrow(v)
-extern "js" fn from_any_array(v : JsAny) -> Array[JsAny] =
-  #| (v) => v
-
-///|
-pub fn NodeStatementSync::run(
-  self : NodeStatementSync,
-  anonymous_parameters? : Array[JsAny] = [],
-) -> JsAny {
-  let args = js_new_array()
-  for param in anonymous_parameters {
-    js_array_push(args, param)
-  }
-  js_apply(to_any_stmt(self), "run", args)
-}
-
-///|
-pub fn NodeStatementSync::all(
-  self : NodeStatementSync,
-  anonymous_parameters? : Array[JsAny] = [],
-) -> Array[JsAny] {
-  let args = js_new_array()
-  for param in anonymous_parameters {
-    js_array_push(args, param)
-  }
-  from_any_array(js_apply(to_any_stmt(self), "all", args))
-}
-
-///|
-pub fn NodeStatementSync::columns(self : NodeStatementSync) -> Array[JsAny] {
-  from_any_array(js_call0(to_any_stmt(self), "columns"))
-}
 
 // High-level API compatible with native
 
@@ -148,26 +105,33 @@ fn any_to_bytes(value : JsAny) -> Bytes {
 
 ///|
 priv struct StatementState {
-  stmt : NodeStatementSync
-  mut bound : Array[SqlValue]
-  mut rows : Array[JsAny]
-  mut row_index : Int
+  mut stmt : JsAny?
+  owner : Database
+  bound : Array[SqlValue]
+  mut rows : FixedArray[JsAny]
+  mut row_index : Int32
   mut current_row : JsAny?
   mut done : Bool
 }
 
 ///|
-fn statement_state_new(stmt : NodeStatementSync) -> StatementState {
-  { stmt, bound: [], rows: [], row_index: 0, current_row: None, done: false }
+fn statement_state_new(stmt : JsAny, owner : Database) -> StatementState {
+  {
+    stmt: Some(stmt),
+    owner,
+    bound: [],
+    rows: [],
+    row_index: 0,
+    current_row: None,
+    done: false,
+  }
 }
 
 ///|
-fn statement_bound_params(state : StatementState) -> Array[JsAny] {
-  let params : Array[JsAny] = []
-  for value in state.bound {
-    params.push(sql_value_to_any(value))
-  }
-  params
+fn statement_bound_params(state : StatementState) -> FixedArray[JsAny] {
+  FixedArray::makei(state.bound.length(), fn(index) {
+    sql_value_to_any(state.bound[index])
+  })
 }
 
 ///|
@@ -179,29 +143,103 @@ fn statement_reset_state(state : StatementState) -> Unit {
 }
 
 ///|
+fn StatementState::call(
+  self : StatementState,
+  method : String,
+  args : FixedArray[JsAny],
+) -> Result[JsAny, SqliteError] {
+  match self.stmt {
+    Some(stmt) => self.owner.state.record(call_checked(stmt, method, args))
+    None => self.owner.state.record(Err(closed_error()))
+  }
+}
+
+///|
 pub struct Database {
-  priv db : NodeDatabaseSync
+  priv db : JsAny
+  priv state : DbState
+}
+
+///|
+pub fn Database::open_checked(path : String) -> Result[Database, SqliteError] {
+  let opts = js_new_object()
+  js_set(opts, "returnArrays", to_any_bool(true))
+  call_checked(default_sqlite_constructor, "", [to_any_string(path), opts]).map(fn(
+      db,
+    ) {
+      { db, state: DbState::new(), }
+    },
+  )
 }
 
 ///|
 pub fn Database::open(path : String) -> Database? {
-  Some({ db: NodeDatabaseSync::new(path, returnArrays=true) })
+  checked_option(Database::open_checked(path))
+}
+
+///|
+fn Database::call(
+  self : Database,
+  method : String,
+  args : FixedArray[JsAny],
+) -> Result[JsAny, SqliteError] {
+  if self.state.closed {
+    return self.state.record(Err(closed_error()))
+  }
+  self.state.record(call_checked(self.db, method, args))
+}
+
+///|
+pub fn Database::close_checked(self : Database) -> Result[Unit, SqliteError] {
+  if self.state.closed {
+    return Ok(())
+  }
+  if self.state.statements != 0 {
+    return self.state.record(Err(close_busy_error()))
+  }
+  match self.call("close", []) {
+    Ok(_) => {
+      self.state.closed = true
+      Ok(())
+    }
+    Err(error) => Err(error)
+  }
 }
 
 ///|
 pub fn Database::close(self : Database) -> Unit {
-  self.db.close()
+  self.close_checked() |> ignore
+}
+
+///|
+pub fn Database::exec_checked(
+  self : Database,
+  sql : String,
+) -> Result[Unit, SqliteError] {
+  self.call("exec", [to_any_string(sql)]).map(fn(_) { () })
 }
 
 ///|
 pub fn Database::exec(self : Database, sql : String) -> Bool {
-  self.db.exec(sql)
-  true
+  self.exec_checked(sql) is Ok(_)
+}
+
+///|
+pub fn Database::prepare_checked(
+  self : Database,
+  sql : String,
+) -> Result[Statement, SqliteError] {
+  self
+  .call("prepare", [to_any_string(sql)])
+  .map(fn(stmt) {
+    self.state.statements += 1
+    { state: statement_state_new(stmt, self), }
+  })
 }
 
 ///|
 pub fn Database::prepare(self : Database, sql : String) -> Statement? {
-  Some({ state: statement_state_new(self.db.prepare(sql)) })
+  checked_option(self.prepare_checked(sql))
 }
 
 ///|
@@ -210,25 +248,31 @@ pub fn Database::query(self : Database, sql : String) -> Statement? {
 }
 
 ///|
-pub fn Database::errcode(self : Database) -> Int {
-  let _ = self
-  0
+pub fn Database::errcode(self : Database) -> Int32 {
+  match self.state.last_error {
+    Some(error) => error.code
+    None => 0
+  }
 }
 
 ///|
 pub fn Database::errmsg(self : Database) -> Bytes {
-  let _ = self
-  string_to_bytes("")
+  match self.state.last_error {
+    Some(error) => error.message
+    None => b""
+  }
 }
 
 ///|
-pub fn Database::extended_errcode(self : Database) -> Int {
-  let _ = self
-  0
+pub fn Database::extended_errcode(self : Database) -> Int32 {
+  match self.state.last_error {
+    Some(error) => error.extended_code
+    None => 0
+  }
 }
 
 ///|
-pub fn Database::changes(self : Database) -> Int {
+pub fn Database::changes(self : Database) -> Int32 {
   match self.prepare("SELECT changes()") {
     Some(stmt) => {
       let mut result = 0
@@ -258,7 +302,7 @@ pub fn Database::last_insert_rowid(self : Database) -> Int64 {
 }
 
 ///|
-pub fn Database::busy_timeout(self : Database, ms : Int) -> Bool {
+pub fn Database::busy_timeout(self : Database, ms : Int32) -> Bool {
   let _ = self
   let _ = ms
   false
@@ -271,7 +315,7 @@ pub fn Database::get_autocommit(self : Database) -> Bool {
 }
 
 ///|
-pub fn Database::total_changes(self : Database) -> Int {
+pub fn Database::total_changes(self : Database) -> Int32 {
   match self.prepare("SELECT total_changes()") {
     Some(stmt) => {
       let mut result = 0
@@ -333,33 +377,55 @@ pub struct Statement {
 }
 
 ///|
-pub fn Statement::step(self : Statement) -> Bool {
+pub fn Statement::step_checked(
+  self : Statement,
+) -> Result[StepResult, SqliteError] {
+  if self.state.stmt is None {
+    return self.state.owner.state.record(Err(closed_error()))
+  }
   if self.state.done {
-    return false
+    return Ok(Done)
   }
   if self.state.row_index == 0 && self.state.rows.length() == 0 {
-    self.state.rows = self.state.stmt.all(
-      anonymous_parameters=statement_bound_params(self.state),
-    )
+    match self.state.call("all", statement_bound_params(self.state)) {
+      Ok(rows) => self.state.rows = from_any_array(rows)
+      Err(error) => {
+        self.state.done = true
+        return Err(error)
+      }
+    }
   }
   if self.state.row_index < self.state.rows.length() {
     let row = self.state.rows[self.state.row_index]
     self.state.row_index = self.state.row_index + 1
     self.state.current_row = Some(row)
-    true
+    Ok(Row)
   } else {
     self.state.done = true
     self.state.current_row = None
-    false
+    Ok(Done)
   }
 }
 
 ///|
-pub fn Statement::execute(self : Statement) -> Bool {
-  self.state.stmt.run(anonymous_parameters=statement_bound_params(self.state))
-  |> ignore
+pub fn Statement::step(self : Statement) -> Bool {
+  self.step_checked() is Ok(Row)
+}
+
+///|
+pub fn Statement::execute_checked(
+  self : Statement,
+) -> Result[Unit, SqliteError] {
+  let result = self.state
+    .call("run", statement_bound_params(self.state))
+    .map(fn(_) { () })
   statement_reset_state(self.state)
-  true
+  result
+}
+
+///|
+pub fn Statement::execute(self : Statement) -> Bool {
+  self.execute_checked() is Ok(_)
 }
 
 ///|
@@ -367,7 +433,7 @@ extern "js" fn to_any_js(v : JsAny) -> JsAny =
   #| (v) => v
 
 ///|
-pub fn Statement::column_int(self : Statement, col : Int) -> Int {
+pub fn Statement::column_int(self : Statement, col : Int32) -> Int32 {
   match self.state.current_row {
     Some(row) => {
       let value = js_get_index(to_any_js(row), col)
@@ -385,7 +451,7 @@ pub fn Statement::column_int(self : Statement, col : Int) -> Int {
 }
 
 ///|
-pub fn Statement::column_text(self : Statement, col : Int) -> Bytes {
+pub fn Statement::column_text(self : Statement, col : Int32) -> Bytes {
   match self.state.current_row {
     Some(row) => any_to_bytes(js_get_index(to_any_js(row), col))
     None => string_to_bytes("")
@@ -393,15 +459,21 @@ pub fn Statement::column_text(self : Statement, col : Int) -> Bytes {
 }
 
 ///|
-pub fn Statement::column_count(self : Statement) -> Int {
-  self.state.stmt.columns().length()
+pub fn Statement::column_count(self : Statement) -> Int32 {
+  match self.state.call("columns", []) {
+    Ok(cols) => from_any_array(cols).length()
+    Err(_) => 0
+  }
 }
 
 ///|
 /// Return the declared name of the `col`-th column in the result set.
 /// Returns "" when `col` is out of range. Mirrors sqlite3_column_name.
-pub fn Statement::column_name(self : Statement, col : Int) -> String {
-  let cols = self.state.stmt.columns()
+pub fn Statement::column_name(self : Statement, col : Int32) -> String {
+  let cols = match self.state.call("columns", []) {
+    Ok(cols) => from_any_array(cols)
+    Err(_) => return ""
+  }
   if col < 0 || col >= cols.length() {
     return ""
   }
@@ -409,26 +481,44 @@ pub fn Statement::column_name(self : Statement, col : Int) -> String {
 }
 
 ///|
-pub fn Statement::bind(self : Statement, idx : Int, value : SqlValue) -> Bool {
-  if idx <= 0 {
-    return false
+pub fn Statement::bind_checked(
+  self : Statement,
+  idx : Int32,
+  value : SqlValue,
+) -> Result[Unit, SqliteError] {
+  if self.state.stmt is None {
+    return self.state.owner.state.record(Err(closed_error()))
+  }
+  if idx <= 0 || idx > 32766 {
+    return self.state.owner.state.record(
+      Err(sqlite_error(25, b"Invalid SQLite parameter index")),
+    )
   }
   let target = idx - 1
   while self.state.bound.length() <= target {
     self.state.bound.push(Null)
   }
   self.state.bound[target] = value
-  true
+  self.state.owner.state.record(Ok(()))
+}
+
+///|
+pub fn Statement::bind(self : Statement, idx : Int32, value : SqlValue) -> Bool {
+  self.bind_checked(idx, value) is Ok(_)
 }
 
 ///|
 pub fn Statement::bind_all(self : Statement, values : Array[SqlValue]) -> Bool {
-  self.state.bound = values
+  for i = 0; i < values.length(); i = i + 1 {
+    if !self.bind(i + 1, values[i]) {
+      return false
+    }
+  }
   true
 }
 
 ///|
-pub fn Statement::column(self : Statement, col : Int) -> SqlValue {
+pub fn Statement::column(self : Statement, col : Int32) -> SqlValue {
   match self.state.current_row {
     Some(row) => any_to_sql_value(js_get_index(to_any_js(row), col))
     None => Null
@@ -436,13 +526,35 @@ pub fn Statement::column(self : Statement, col : Int) -> SqlValue {
 }
 
 ///|
-pub fn Statement::reset(self : Statement) -> Unit {
+pub fn Statement::reset_checked(self : Statement) -> Result[Unit, SqliteError] {
+  if self.state.stmt is None {
+    return self.state.owner.state.record(Err(closed_error()))
+  }
   statement_reset_state(self.state)
+  self.state.owner.state.record(Ok(()))
+}
+
+///|
+pub fn Statement::reset(self : Statement) -> Unit {
+  self.reset_checked() |> ignore
+}
+
+///|
+pub fn Statement::finalize_checked(
+  self : Statement,
+) -> Result[Unit, SqliteError] {
+  if self.state.stmt is None {
+    return Ok(())
+  }
+  statement_reset_state(self.state)
+  self.state.stmt = None
+  self.state.owner.state.statements -= 1
+  self.state.owner.state.record(Ok(()))
 }
 
 ///|
 pub fn Statement::finalize(self : Statement) -> Unit {
-  statement_reset_state(self.state)
+  self.finalize_checked() |> ignore
 }
 
 ///|

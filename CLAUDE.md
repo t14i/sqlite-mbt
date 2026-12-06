@@ -62,38 +62,15 @@ moon bench --target native   # Run benchmarks
 
 - CLAUDE.md has some small tasks that are easy for AI to pick up. Agents are welcome to finish the tasks and check the box when done.
 
-## Resolved Issues
+## SQLite FFI ownership
 
-### Priority 2 Features - SOLVED ✅
+SQLite-owned `const char *` values must be copied into MoonBit-owned `Bytes`
+while the source pointer is valid. A C string or a static C buffer lacks the
+MoonBit array header and cannot be returned as `Bytes`.
 
-The following features initially had SIGBUS/infinite loop issues but have been resolved:
-
-1. **`sqlite3_extended_errcode` + `sqlite3_errstr`** ✅
-   - Problem: SIGBUS error
-   - Cause: Attempting to directly convert static string pointers returned by SQLite to MoonBit's `Bytes` type caused memory access violations
-   - Solution: Copy static strings to a global buffer (`static char errstr_buffer[256]`) before returning
-
-2. **`sqlite3_bind_parameter_name` + `sqlite3_bind_parameter_index`** ✅
-   - Problem: Infinite loop or hang
-   - Cause: Same issue with direct conversion of static strings
-   - Solution: Copy static strings to a global buffer (`static char param_name_buffer[256]`) before returning
-
-### Lessons Learned
-
-**Best practices for string handling in MoonBit C FFI:**
-
-1. **Dynamically generated strings (tied to database handle/statement)**
-   - Examples: `sqlite3_column_text`, `sqlite3_errmsg`
-   - Direct return of `const char*` is fine (MoonBit handles it properly)
-
-2. **Static strings (global constant strings)**
-   - Examples: `sqlite3_errstr`, `sqlite3_bind_parameter_name`
-   - **Must be copied to a buffer before returning**
-   - Example: `strncpy(buffer, src, size); return buffer;`
-
-3. **NULL handling**
-   - When NULL is possible, return empty string `""`
-   - Example: `return name ? name : "";`
+The checked API returns the original SQLite result code, including the
+extended code. A failed close retains the database until its statements
+have been finalized.
 
 ## Writing Benchmarks
 
