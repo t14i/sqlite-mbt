@@ -55,8 +55,7 @@ pub fn sql_value_to_any(value : SqlValue) -> JsAny {
   match value {
     Null => js_null()
     Int(v) => to_any_int(v)
-    // Node.js SQLite doesn't support BigInt as bind parameter, convert to Number
-    Int64(v) => int64_to_number(v)
+    Int64(v) => to_any_int64(v)
     Double(v) => to_any_double(v)
     Text(v) => to_any_string(bytes_to_string(v))
     Blob(v) => to_any_bytes(v)
@@ -70,11 +69,7 @@ pub fn any_to_sql_value(value : JsAny) -> SqlValue {
   } else {
     let kind = typeof_(value)
     if kind == "number" {
-      if is_integer(value) {
-        Int(from_any_int(value))
-      } else {
-        Double(from_any_double(value))
-      }
+      Double(from_any_double(value))
     } else if kind == "bigint" {
       Int64(from_any_int64(value))
     } else if kind == "string" {
@@ -229,12 +224,14 @@ pub fn Database::prepare_checked(
   self : Database,
   sql : String,
 ) -> Result[Statement, SqliteError] {
-  self
-  .call("prepare", [to_any_string(sql)])
-  .map(fn(stmt) {
-    self.state.statements += 1
-    { state: statement_state_new(stmt, self), }
-  })
+  match self.call("prepare", [to_any_string(sql)]) {
+    Ok(stmt) =>
+      self.state.record(call_checked(stmt, "setReadBigInts", [to_any_bool(true)])).map(fn(_) {
+        self.state.statements += 1
+        { state: statement_state_new(stmt, self) }
+      })
+    Err(error) => Err(error)
+  }
 }
 
 ///|
@@ -292,7 +289,10 @@ pub fn Database::last_insert_rowid(self : Database) -> Int64 {
     Some(stmt) => {
       let mut result : Int64 = 0L
       if stmt.step() {
-        result = stmt.column_int(0).to_int64()
+        result = match stmt.column(0) {
+          Int64(value) => value
+          _ => 0L
+        }
       }
       stmt.finalize()
       result
