@@ -1,3 +1,7 @@
+///|
+#borrow(filename)
+extern "C" fn sqlite_open(filename : Bytes) -> Sqlite3 = "sqlite_open"
+
 // Low-level C FFI tests (native only)
 // High-level API tests are in sqlite_test.mbt (cross-target)
 

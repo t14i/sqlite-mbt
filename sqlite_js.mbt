@@ -140,15 +140,18 @@ fn statement_reset_state(state : StatementState) -> Unit {
 }
 
 ///|
-fn StatementState::finish_cursor(self : StatementState) -> Result[Unit, SqliteError] {
+fn StatementState::finish_cursor(
+  self : StatementState,
+) -> Result[Unit, SqliteError] {
   match self.cursor {
-    Some(cursor) => match self.owner.state.record(call_checked(cursor, "return", [])) {
-      Ok(_) => {
-        self.cursor = None
-        Ok(())
+    Some(cursor) =>
+      match self.owner.state.record(call_checked(cursor, "return", [])) {
+        Ok(_) => {
+          self.cursor = None
+          Ok(())
+        }
+        Err(error) => Err(error)
       }
-      Err(error) => Err(error)
-    }
     None => Ok(())
   }
 }
@@ -189,13 +192,15 @@ pub fn Database::open_checked(path : String) -> Result[Database, SqliteError] {
 pub fn Database::open_with_mode(
   path : String,
   mode : OpenMode,
-  no_follow? : Bool = false,
+  no_follow~ : Bool = false,
 ) -> Result[Database, SqliteError] {
   if invalid_open_path(path, mode) is Some(error) {
     return Err(error)
   }
   if no_follow {
-    return Err(sqlite_error(21, b"The Node SQLite API does not expose no-follow open"))
+    return Err(
+      sqlite_error(21, b"The Node SQLite API does not expose no-follow open"),
+    )
   }
   let opts = js_new_object()
   js_set(opts, "returnArrays", to_any_bool(true))
@@ -205,9 +210,16 @@ pub fn Database::open_with_mode(
     ReadWriteExisting => "rw"
     ReadWriteCreate => "rwc"
   }
-  let location = if path == ":memory:" { path } else { node_sqlite_file_uri(path, mode) }
-  call_checked(default_sqlite_constructor, "", [to_any_string(location), opts]).map(
-    fn(db) { { db, state: DbState::new() } },
+  let location = if path == ":memory:" {
+    path
+  } else {
+    node_sqlite_file_uri(path, mode)
+  }
+  call_checked(default_sqlite_constructor, "", [to_any_string(location), opts]).map(fn(
+      db,
+    ) {
+      { db, state: DbState::new(), }
+    },
   )
 }
 
@@ -270,9 +282,11 @@ pub fn Database::prepare_checked(
 ) -> Result[Statement, SqliteError] {
   match self.call("prepare", [to_any_string(sql)]) {
     Ok(stmt) =>
-      self.state.record(call_checked(stmt, "setReadBigInts", [to_any_bool(true)])).map(fn(_) {
+      self.state
+      .record(call_checked(stmt, "setReadBigInts", [to_any_bool(true)]))
+      .map(fn(_) {
         self.state.statements += 1
-        { state: statement_state_new(stmt, self) }
+        { state: statement_state_new(stmt, self), }
       })
     Err(error) => Err(error)
   }
@@ -346,7 +360,7 @@ pub fn Database::last_insert_rowid(self : Database) -> Int64 {
 }
 
 ///|
-pub fn Database::busy_timeout(self : Database, ms : Int) -> Bool {
+pub fn Database::busy_timeout(self : Database, ms : Int32) -> Bool {
   self.exec_checked("PRAGMA busy_timeout = " + ms.to_string()) is Ok(_)
 }
 
@@ -423,7 +437,9 @@ pub struct Statement {
 }
 
 ///|
-pub fn Statement::step_checked(self : Statement) -> Result[StepResult, SqliteError] {
+pub fn Statement::step_checked(
+  self : Statement,
+) -> Result[StepResult, SqliteError] {
   let state = self.state
   if state.stmt is None {
     return state.owner.state.record(Err(closed_error()))
@@ -470,7 +486,9 @@ pub fn Statement::execute_checked(
   self : Statement,
 ) -> Result[Unit, SqliteError] {
   if self.state.cursor is Some(_) {
-    return self.state.owner.state.record(Err(sqlite_error(21, b"Reset the active SQLite cursor before execute")))
+    return self.state.owner.state.record(
+      Err(sqlite_error(21, b"Reset the active SQLite cursor before execute")),
+    )
   }
   let result = self.state
     .call("run", statement_bound_params(self.state))
@@ -564,13 +582,21 @@ pub fn Statement::bind(self : Statement, idx : Int32, value : SqlValue) -> Bool 
 }
 
 ///|
-pub fn Statement::clear_bindings_checked(self : Statement) -> Result[Unit, SqliteError] {
+pub fn Statement::clear_bindings_checked(
+  self : Statement,
+) -> Result[Unit, SqliteError] {
   let state = self.state
   if state.stmt is None {
     return state.owner.state.record(Err(closed_error()))
   }
   if state.cursor is Some(_) {
-    return state.owner.state.record(Err(sqlite_error(21, b"Reset the active SQLite cursor before clearing bindings")))
+    return state.owner.state.record(
+      Err(
+        sqlite_error(
+          21, b"Reset the active SQLite cursor before clearing bindings",
+        ),
+      ),
+    )
   }
   state.bound.clear()
   state.owner.state.record(Ok(()))
@@ -614,7 +640,9 @@ pub fn Statement::reset(self : Statement) -> Unit {
 }
 
 ///|
-pub fn Statement::finalize_checked(self : Statement) -> Result[Unit, SqliteError] {
+pub fn Statement::finalize_checked(
+  self : Statement,
+) -> Result[Unit, SqliteError] {
   if self.state.stmt is None {
     return Ok(())
   }
@@ -636,5 +664,5 @@ pub fn Statement::finalize(self : Statement) -> Unit {
 ///|
 pub fn Statement::iter(self : Statement) -> Iter[Statement] {
   self.reset()
-  Iter::new(fn() { if self.step() { Some(self) } else { None } })
+  Iter(fn() { if self.step() { Some(self) } else { None } })
 }

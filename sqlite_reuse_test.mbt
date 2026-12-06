@@ -1,6 +1,6 @@
 ///|
 test "reset keeps bindings until explicitly cleared" {
-  let db = Database::open_checked(":memory:").unwrap()
+  let db = @sqlite.Database::open_checked(":memory:").unwrap()
   let stmt = db.prepare_checked("SELECT ?1").unwrap()
   stmt.bind_checked(1, Int(23)).unwrap()
   assert_true(stmt.step_checked() is Ok(Row))

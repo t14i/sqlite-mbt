@@ -1,6 +1,6 @@
 ///|
 test "checked sqlite calls preserve the originating primary and extended error" {
-  let db = Database::open_checked(":memory:").unwrap()
+  let db = @sqlite.Database::open_checked(":memory:").unwrap()
   db.exec_checked("CREATE TABLE t (val TEXT UNIQUE)").unwrap()
   db.exec_checked("INSERT INTO t VALUES ('value')").unwrap()
   let insert = db.prepare_checked("INSERT INTO t VALUES ('value')").unwrap()
@@ -21,7 +21,7 @@ test "checked sqlite calls preserve the originating primary and extended error" 
 
 ///|
 test "checked close retains the original database until its statements are finalized" {
-  let db = Database::open_checked(":memory:").unwrap()
+  let db = @sqlite.Database::open_checked(":memory:").unwrap()
   let stmt = db.prepare_checked("SELECT 1").unwrap()
   let busy = match db.close_checked() {
     Err(error) => error
