@@ -318,16 +318,18 @@ pub fn Database::last_insert_rowid(self : Database) -> Int64 {
 }
 
 ///|
-pub fn Database::busy_timeout(self : Database, ms : Int32) -> Bool {
-  let _ = self
-  let _ = ms
-  false
+pub fn Database::busy_timeout(self : Database, ms : Int) -> Bool {
+  self.exec_checked("PRAGMA busy_timeout = " + ms.to_string()) is Ok(_)
 }
 
 ///|
+#borrow(db)
+extern "js" fn node_sqlite_in_transaction(db : JsAny) -> Bool =
+  #| (db) => db.isTransaction === true
+
+///|
 pub fn Database::get_autocommit(self : Database) -> Bool {
-  let _ = self
-  true
+  self.state.closed || !node_sqlite_in_transaction(self.db)
 }
 
 ///|
