@@ -398,3 +398,21 @@ test "sqlite_limit" {
   assert_true(column_limit > 0)
   sqlite_close(db)
 }
+
+///|
+test "SQLite metadata strings remain valid after their source changes" {
+  let db = sqlite_open(cstring(":memory:"))
+  let stmt = sqlite_prepare(db, cstring("SELECT :first"))
+  let name = sqlite_bind_parameter_name(stmt, 1)
+  let sql = sqlite_sql(stmt)
+  assert_eq(sqlite_bind_int(stmt, 1, 7), SQLITE_OK)
+  let expanded = sqlite_expanded_sql(stmt)
+  assert_eq(sqlite_bind_int(stmt, 1, 9), SQLITE_OK)
+  let newer = sqlite_expanded_sql(stmt)
+  sqlite_finalize(stmt)
+  sqlite_close(db)
+  assert_eq(name, b":first")
+  assert_eq(sql, b"SELECT :first")
+  assert_eq(expanded, b"SELECT 7")
+  assert_eq(newer, b"SELECT 9")
+}
