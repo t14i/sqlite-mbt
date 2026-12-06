@@ -45,7 +45,7 @@ pub extern "C" fn sqlite_stmt_is_null(stmt : Sqlite3Stmt) -> Int = "sqlite_stmt_
 
 ///|
 #borrow(stmt)
-pub extern "C" fn sqlite_finalize(stmt : Sqlite3Stmt) -> Unit = "sqlite_finalize"
+pub extern "C" fn sqlite_finalize(stmt : Sqlite3Stmt) -> Int = "sqlite_finalize"
 
 ///|
 #borrow(stmt)
@@ -77,7 +77,7 @@ pub extern "C" fn sqlite_column_text(stmt : Sqlite3Stmt, col : Int) -> Bytes = "
 
 ///|
 #borrow(stmt)
-extern "C" fn sqlite_reset(stmt : Sqlite3Stmt) -> Unit = "sqlite_reset"
+extern "C" fn sqlite_reset(stmt : Sqlite3Stmt) -> Int = "sqlite_reset"
 
 // Error handling
 
@@ -344,38 +344,136 @@ fn cstring(s : String) -> Bytes {
 // High-level API
 
 ///|
+#borrow(filename, code)
+extern "C" fn sqlite_open_retained(
+  filename : Bytes,
+  flags : Int32,
+  code : FixedArray[Int32],
+) -> Sqlite3 = "sqlite_open_retained"
+
+///|
+fn connection_error(db : Sqlite3, code : Int32) -> SqliteError {
+  let extended = sqlite_extended_errcode(db)
+  if (extended & 255) == (code & 255) {
+    sqlite_error(extended, sqlite_errmsg(db))
+  } else {
+    sqlite_error(code, sqlite_errstr(code))
+  }
+}
+
+///|
 pub struct Database {
   priv handle : Sqlite3
+  priv state : DbState
+}
+
+///|
+fn Database::record_code(
+  self : Database,
+  code : Int32,
+) -> Result[Unit, SqliteError] {
+  self.state.record(
+    if code == SQLITE_OK {
+      Ok(())
+    } else {
+      Err(connection_error(self.handle, code))
+    },
+  )
+}
+
+///|
+pub fn Database::open_checked(path : String) -> Result[Database, SqliteError] {
+  let codes : FixedArray[Int32] = [0]
+  let db = sqlite_open_retained(
+    cstring(path),
+    SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
+    codes,
+  )
+  let code = codes[0]
+  if code == SQLITE_OK {
+    return Ok({ handle: db, state: DbState::new(), })
+  }
+  let error = if sqlite_is_null(db) == 1 {
+    sqlite_error(code, sqlite_errstr(code))
+  } else {
+    let error = connection_error(db, code)
+    sqlite_close(db) |> ignore
+    error
+  }
+  Err(error)
 }
 
 ///|
 pub fn Database::open(path : String) -> Database? {
-  let db = sqlite_open(cstring(path))
-  if sqlite_is_null(db) == 1 {
-    None
+  checked_option(Database::open_checked(path))
+}
+
+///|
+pub fn Database::close_checked(self : Database) -> Result[Unit, SqliteError] {
+  if self.state.closed {
+    return Ok(())
+  }
+  if self.state.statements != 0 {
+    return self.state.record(Err(close_busy_error()))
+  }
+  let code = sqlite_close(self.handle)
+  if code == SQLITE_OK {
+    self.state.closed = true
+    self.state.record(Ok(()))
   } else {
-    Some({ handle: db })
+    self.record_code(code)
   }
 }
 
 ///|
 pub fn Database::close(self : Database) -> Unit {
-  sqlite_close(self.handle) |> ignore
+  self.close_checked() |> ignore
+}
+
+///|
+pub fn Database::exec_checked(
+  self : Database,
+  sql : String,
+) -> Result[Unit, SqliteError] {
+  if self.state.closed {
+    return self.state.record(Err(closed_error()))
+  }
+  self.record_code(sqlite_exec(self.handle, cstring(sql)))
 }
 
 ///|
 pub fn Database::exec(self : Database, sql : String) -> Bool {
-  sqlite_exec(self.handle, cstring(sql)) == SQLITE_OK
+  self.exec_checked(sql) is Ok(_)
+}
+
+///|
+pub fn Database::prepare_checked(
+  self : Database,
+  sql : String,
+) -> Result[Statement, SqliteError] {
+  if self.state.closed {
+    return self.state.record(Err(closed_error()))
+  }
+  let stmt = sqlite_prepare(self.handle, cstring(sql))
+  if sqlite_stmt_is_null(stmt) == 1 {
+    let code = sqlite_errcode(self.handle)
+    return self.state.record(
+      Err(
+        if code == SQLITE_OK {
+          sqlite_error(21, b"SQL did not produce a statement")
+        } else {
+          connection_error(self.handle, code)
+        },
+      ),
+    )
+  }
+  self.state.statements += 1
+  self.state.record(Ok({ stmt, owner: self, done: false, finalized: false, }))
 }
 
 ///|
 pub fn Database::prepare(self : Database, sql : String) -> Statement? {
-  let stmt = sqlite_prepare(self.handle, cstring(sql))
-  if sqlite_stmt_is_null(stmt) == 1 {
-    None
-  } else {
-    Some({ stmt, done: false })
-  }
+  checked_option(self.prepare_checked(sql))
 }
 
 ///|
@@ -384,43 +482,69 @@ pub fn Database::query(self : Database, sql : String) -> Statement? {
 }
 
 ///|
-pub fn Database::errcode(self : Database) -> Int {
-  sqlite_errcode(self.handle)
+pub fn Database::errcode(self : Database) -> Int32 {
+  match self.state.last_error {
+    Some(error) => error.code
+    None => 0
+  }
 }
 
 ///|
 pub fn Database::errmsg(self : Database) -> Bytes {
-  sqlite_errmsg(self.handle)
+  match self.state.last_error {
+    Some(error) => error.message
+    None => b""
+  }
 }
 
 ///|
-pub fn Database::extended_errcode(self : Database) -> Int {
-  sqlite_extended_errcode(self.handle)
+pub fn Database::extended_errcode(self : Database) -> Int32 {
+  match self.state.last_error {
+    Some(error) => error.extended_code
+    None => 0
+  }
 }
 
 ///|
-pub fn Database::changes(self : Database) -> Int {
-  sqlite_changes(self.handle)
+pub fn Database::changes(self : Database) -> Int32 {
+  if self.state.closed {
+    0
+  } else {
+    sqlite_changes(self.handle)
+  }
 }
 
 ///|
 pub fn Database::last_insert_rowid(self : Database) -> Int64 {
-  sqlite_last_insert_rowid(self.handle)
+  if self.state.closed {
+    0L
+  } else {
+    sqlite_last_insert_rowid(self.handle)
+  }
 }
 
 ///|
-pub fn Database::busy_timeout(self : Database, ms : Int) -> Bool {
-  sqlite_busy_timeout(self.handle, ms) == SQLITE_OK
+pub fn Database::busy_timeout(self : Database, ms : Int32) -> Bool {
+  if self.state.closed {
+    let failure : Result[Unit, SqliteError] = Err(closed_error())
+    self.state.record(failure) |> ignore
+    return false
+  }
+  self.record_code(sqlite_busy_timeout(self.handle, ms)) is Ok(_)
 }
 
 ///|
 pub fn Database::get_autocommit(self : Database) -> Bool {
-  sqlite_get_autocommit(self.handle) != 0
+  self.state.closed || sqlite_get_autocommit(self.handle) != 0
 }
 
 ///|
-pub fn Database::total_changes(self : Database) -> Int {
-  sqlite_total_changes(self.handle)
+pub fn Database::total_changes(self : Database) -> Int32 {
+  if self.state.closed {
+    0
+  } else {
+    sqlite_total_changes(self.handle)
+  }
 }
 
 // Transaction API
@@ -468,49 +592,81 @@ pub fn Database::rollback_to(self : Database, name : String) -> Bool {
 ///|
 pub struct Statement {
   priv stmt : Sqlite3Stmt
+  priv owner : Database
   priv mut done : Bool
+  priv mut finalized : Bool
+}
+
+///|
+pub fn Statement::step_checked(
+  self : Statement,
+) -> Result[StepResult, SqliteError] {
+  if self.finalized {
+    return self.owner.state.record(Err(closed_error()))
+  }
+  if self.done {
+    return Ok(Done)
+  }
+  let code = sqlite_step(self.stmt)
+  self.done = code != SQLITE_ROW
+  self.owner.state.record(
+    match code {
+      SQLITE_ROW => Ok(Row)
+      SQLITE_DONE => Ok(Done)
+      _ => Err(connection_error(self.owner.handle, code))
+    },
+  )
 }
 
 ///|
 pub fn Statement::step(self : Statement) -> Bool {
-  if self.done {
-    return false
-  }
-  let result = sqlite_step(self.stmt)
-  if result == SQLITE_ROW {
-    true
-  } else {
-    self.done = true
-    false
-  }
+  self.step_checked() is Ok(Row)
+}
+
+///|
+pub fn Statement::execute_checked(
+  self : Statement,
+) -> Result[Unit, SqliteError] {
+  self.step_checked().map(fn(_) { () })
 }
 
 ///|
 pub fn Statement::execute(self : Statement) -> Bool {
-  let result = sqlite_step(self.stmt)
-  result == SQLITE_DONE || result == SQLITE_ROW
+  self.execute_checked() is Ok(_)
 }
 
 ///|
-pub fn Statement::column_int(self : Statement, col : Int) -> Int {
-  sqlite_column_int(self.stmt, col)
+pub fn Statement::column_int(self : Statement, col : Int32) -> Int32 {
+  if self.finalized {
+    0
+  } else {
+    sqlite_column_int(self.stmt, col)
+  }
 }
 
 ///|
-pub fn Statement::column_text(self : Statement, col : Int) -> Bytes {
-  sqlite_column_text(self.stmt, col)
+pub fn Statement::column_text(self : Statement, col : Int32) -> Bytes {
+  if self.finalized {
+    b""
+  } else {
+    sqlite_column_text(self.stmt, col)
+  }
 }
 
 ///|
-pub fn Statement::column_count(self : Statement) -> Int {
-  sqlite_column_count(self.stmt)
+pub fn Statement::column_count(self : Statement) -> Int32 {
+  if self.finalized {
+    0
+  } else {
+    sqlite_column_count(self.stmt)
+  }
 }
 
 ///|
 /// Return the declared name of the `col`-th column in the result set.
 /// Returns "" when `col` is out of range. Mirrors sqlite3_column_name.
-pub fn Statement::column_name(self : Statement, col : Int) -> String {
-  if col < 0 || col >= sqlite_column_count(self.stmt) {
+pub fn Statement::column_name(self : Statement, col : Int32) -> String {
+  if self.finalized || col < 0 || col >= sqlite_column_count(self.stmt) {
     return ""
   }
   let bytes = sqlite_column_name(self.stmt, col)
@@ -518,7 +674,14 @@ pub fn Statement::column_name(self : Statement, col : Int) -> String {
 }
 
 ///|
-pub fn Statement::bind(self : Statement, idx : Int, value : SqlValue) -> Bool {
+pub fn Statement::bind_checked(
+  self : Statement,
+  idx : Int32,
+  value : SqlValue,
+) -> Result[Unit, SqliteError] {
+  if self.finalized {
+    return self.owner.state.record(Err(closed_error()))
+  }
   let result = match value {
     Null => sqlite_bind_null(self.stmt, idx)
     Int(v) => sqlite_bind_int(self.stmt, idx, v)
@@ -527,7 +690,12 @@ pub fn Statement::bind(self : Statement, idx : Int, value : SqlValue) -> Bool {
     Text(s) => sqlite_bind_text(self.stmt, idx, s)
     Blob(b) => sqlite_bind_blob(self.stmt, idx, b)
   }
-  result == SQLITE_OK
+  self.owner.record_code(result)
+}
+
+///|
+pub fn Statement::bind(self : Statement, idx : Int32, value : SqlValue) -> Bool {
+  self.bind_checked(idx, value) is Ok(_)
 }
 
 ///|
@@ -541,7 +709,10 @@ pub fn Statement::bind_all(self : Statement, values : Array[SqlValue]) -> Bool {
 }
 
 ///|
-pub fn Statement::column(self : Statement, col : Int) -> SqlValue {
+pub fn Statement::column(self : Statement, col : Int32) -> SqlValue {
+  if self.finalized {
+    return Null
+  }
   let col_type = sqlite_column_type(self.stmt, col)
   match col_type {
     SQLITE_NULL => Null
@@ -554,14 +725,36 @@ pub fn Statement::column(self : Statement, col : Int) -> SqlValue {
 }
 
 ///|
-pub fn Statement::reset(self : Statement) -> Unit {
-  sqlite_reset(self.stmt)
+pub fn Statement::reset_checked(self : Statement) -> Result[Unit, SqliteError] {
+  if self.finalized {
+    return self.owner.state.record(Err(closed_error()))
+  }
+  let code = sqlite_reset(self.stmt)
   self.done = false
+  self.owner.record_code(code)
+}
+
+///|
+pub fn Statement::reset(self : Statement) -> Unit {
+  self.reset_checked() |> ignore
+}
+
+///|
+pub fn Statement::finalize_checked(
+  self : Statement,
+) -> Result[Unit, SqliteError] {
+  if self.finalized {
+    return Ok(())
+  }
+  let code = sqlite_finalize(self.stmt)
+  self.finalized = true
+  self.owner.state.statements -= 1
+  self.owner.record_code(code)
 }
 
 ///|
 pub fn Statement::finalize(self : Statement) -> Unit {
-  sqlite_finalize(self.stmt)
+  self.finalize_checked() |> ignore
 }
 
 ///|
