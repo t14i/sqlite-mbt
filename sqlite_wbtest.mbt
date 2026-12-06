@@ -398,3 +398,32 @@ test "sqlite_limit" {
   assert_true(column_limit > 0)
   sqlite_close(db)
 }
+
+///|
+test "Native handles remain owned by SQLite across repeated prepare and finalize" {
+  let db = sqlite_open(cstring(":memory:"))
+  for _ in 0..<128 {
+    let stmt = sqlite_prepare(db, cstring("SELECT 42"))
+    assert_eq(sqlite_step(stmt), SQLITE_ROW)
+    assert_eq(sqlite_column_int(stmt, 0), 42)
+    sqlite_finalize(stmt)
+  }
+  sqlite_close(db)
+}
+
+///|
+test "Native SQLite diagnostics and SQL outlive the connection and statement" {
+  let db = sqlite_open(cstring(":memory:"))
+  assert_true(sqlite_exec(db, cstring("SELECT * FROM missing")) != 0)
+  let message = sqlite_errmsg(db)
+  let stmt = sqlite_prepare(db, cstring("SELECT :value"))
+  let sql = sqlite_sql(stmt)
+  let parameter = sqlite_bind_parameter_name(stmt, 1)
+  let expanded = sqlite_expanded_sql(stmt)
+  sqlite_finalize(stmt)
+  sqlite_close(db)
+  assert_eq(message, b"no such table: missing")
+  assert_eq(sql, b"SELECT :value")
+  assert_eq(parameter, b":value")
+  assert_eq(expanded, b"SELECT NULL")
+}

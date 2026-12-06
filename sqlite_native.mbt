@@ -3,9 +3,11 @@
 // Opaque external types (corresponding to C pointers)
 
 ///|
+#external
 type Sqlite3
 
 ///|
+#external
 type Sqlite3Stmt
 
 // Low-level extern declarations

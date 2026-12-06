@@ -14,6 +14,15 @@ static char* bytes_to_cstring(moonbit_bytes_t bytes) {
     return str;
 }
 
+// Copy borrowed SQLite text while the owner is live.
+static moonbit_bytes_t copy_cstring(const char* string) {
+    size_t length = string == NULL ? 0 : strlen(string);
+    if (length == 0 || length > INT32_MAX) return moonbit_make_bytes(0, 0);
+    moonbit_bytes_t copy = moonbit_make_bytes((int32_t)length, 0);
+    memcpy(copy, string, length);
+    return copy;
+}
+
 // Open database (returns db on success, NULL on failure)
 sqlite3* sqlite_open(moonbit_bytes_t filename) {
     char* fname = bytes_to_cstring(filename);
@@ -144,8 +153,8 @@ int32_t sqlite_errcode(sqlite3* db) {
     return sqlite3_errcode(db);
 }
 
-const char* sqlite_errmsg(sqlite3* db) {
-    return sqlite3_errmsg(db);
+moonbit_bytes_t sqlite_errmsg(sqlite3* db) {
+    return copy_cstring(sqlite3_errmsg(db));
 }
 
 // Additional bind functions
@@ -201,14 +210,7 @@ int32_t sqlite_column_count(sqlite3_stmt* stmt) {
 // proper moonbit_make_bytes(len) buffer instead (same pattern as
 // sqlite_column_text above).
 moonbit_bytes_t sqlite_column_name(sqlite3_stmt* stmt, int32_t col) {
-    const char* name = sqlite3_column_name(stmt, col);
-    if (!name) {
-        return moonbit_make_bytes(0, 0);
-    }
-    int32_t len = (int32_t)strlen(name);
-    moonbit_bytes_t result = moonbit_make_bytes(len, 0);
-    memcpy(result, name, (size_t)len);
-    return result;
+    return copy_cstring(sqlite3_column_name(stmt, col));
 }
 
 int32_t sqlite_changes(sqlite3* db) {
@@ -239,9 +241,8 @@ int32_t sqlite_total_changes(sqlite3* db) {
 }
 
 // Statement introspection
-const char* sqlite_sql(sqlite3_stmt* stmt) {
-    const char* sql = sqlite3_sql(stmt);
-    return sql ? sql : "";
+moonbit_bytes_t sqlite_sql(sqlite3_stmt* stmt) {
+    return copy_cstring(sqlite3_sql(stmt));
 }
 
 int32_t sqlite_bind_parameter_count(sqlite3_stmt* stmt) {
@@ -257,31 +258,14 @@ int32_t sqlite_extended_errcode(sqlite3* db) {
     return sqlite3_extended_errcode(db);
 }
 
-// Copy error string to global buffer (static storage)
-// Note: sqlite3_errstr returns static string, so we copy it
-static char errstr_buffer[256];
-
-const char* sqlite_errstr(int32_t errcode) {
-    const char* msg = sqlite3_errstr(errcode);
-    if (msg) {
-        strncpy(errstr_buffer, msg, sizeof(errstr_buffer) - 1);
-        errstr_buffer[sizeof(errstr_buffer) - 1] = '\0';
-        return errstr_buffer;
-    }
-    return "";
+// Return SQLite's error text in owned MoonBit bytes.
+moonbit_bytes_t sqlite_errstr(int32_t errcode) {
+    return copy_cstring(sqlite3_errstr(errcode));
 }
 
-// Get parameter name (copy static string to buffer)
-static char param_name_buffer[256];
-
-const char* sqlite_bind_parameter_name(sqlite3_stmt* stmt, int32_t idx) {
-    const char* name = sqlite3_bind_parameter_name(stmt, idx);
-    if (name) {
-        strncpy(param_name_buffer, name, sizeof(param_name_buffer) - 1);
-        param_name_buffer[sizeof(param_name_buffer) - 1] = '\0';
-        return param_name_buffer;
-    }
-    return "";
+// Get an owned copy of the parameter name.
+moonbit_bytes_t sqlite_bind_parameter_name(sqlite3_stmt* stmt, int32_t idx) {
+    return copy_cstring(sqlite3_bind_parameter_name(stmt, idx));
 }
 
 int32_t sqlite_bind_parameter_index(sqlite3_stmt* stmt, moonbit_bytes_t name) {
@@ -291,20 +275,13 @@ int32_t sqlite_bind_parameter_index(sqlite3_stmt* stmt, moonbit_bytes_t name) {
     return idx;
 }
 
-// Get database filename (copy static string to buffer)
-static char db_filename_buffer[512];
-
-const char* sqlite_db_filename(sqlite3* db, moonbit_bytes_t dbname) {
+// Get an owned copy of the database filename.
+moonbit_bytes_t sqlite_db_filename(sqlite3* db, moonbit_bytes_t dbname) {
     char* dbname_str = bytes_to_cstring(dbname);
-    const char* filename = sqlite3_db_filename(db, dbname_str);
+    if (dbname_str == NULL) return moonbit_make_bytes(0, 0);
+    moonbit_bytes_t filename = copy_cstring(sqlite3_db_filename(db, dbname_str));
     free(dbname_str);
-
-    if (filename) {
-        strncpy(db_filename_buffer, filename, sizeof(db_filename_buffer) - 1);
-        db_filename_buffer[sizeof(db_filename_buffer) - 1] = '\0';
-        return db_filename_buffer;
-    }
-    return "";
+    return filename;
 }
 
 int32_t sqlite_db_readonly(sqlite3* db, moonbit_bytes_t dbname) {
@@ -315,17 +292,11 @@ int32_t sqlite_db_readonly(sqlite3* db, moonbit_bytes_t dbname) {
 }
 
 // Get expanded SQL (dynamically allocated string)
-static char expanded_sql_buffer[1024];
-
-const char* sqlite_expanded_sql(sqlite3_stmt* stmt) {
+moonbit_bytes_t sqlite_expanded_sql(sqlite3_stmt* stmt) {
     char* sql = sqlite3_expanded_sql(stmt);
-    if (sql) {
-        strncpy(expanded_sql_buffer, sql, sizeof(expanded_sql_buffer) - 1);
-        expanded_sql_buffer[sizeof(expanded_sql_buffer) - 1] = '\0';
-        sqlite3_free(sql);  // Important: free dynamically allocated string
-        return expanded_sql_buffer;
-    }
-    return "";
+    moonbit_bytes_t expanded = copy_cstring(sql);
+    sqlite3_free(sql);
+    return expanded;
 }
 
 // Interrupt running query
