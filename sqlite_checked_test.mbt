@@ -37,3 +37,42 @@ test "checked close retains the original database until its statements are final
   db.close_checked().unwrap()
   assert_true(db.exec_checked("SELECT 1") is Err(_))
 }
+
+///|
+test "checked SQLite errors retain primary-key and lock codes" {
+  let db = @sqlite.Database::open_checked(":memory:").unwrap()
+  db
+  .exec_checked(
+    "CREATE TABLE ids (id INTEGER PRIMARY KEY); INSERT INTO ids VALUES (1), (2);",
+  )
+  .unwrap()
+  match db.exec_checked("INSERT INTO ids VALUES (1)") {
+    Err(error) => {
+      assert_eq(error.code, 19)
+      assert_eq(error.extended_code, 1555)
+    }
+    Ok(_) => abort("Duplicate primary key should fail")
+  }
+  let stmt = db.prepare_checked("SELECT id FROM ids").unwrap()
+  assert_true(stmt.step_checked() is Ok(Row))
+  match db.exec_checked("DROP TABLE ids") {
+    Err(error) => assert_eq(error.code, 6)
+    Ok(_) => abort("A table with an active reader should be locked")
+  }
+  stmt.finalize_checked().unwrap()
+  db.exec_checked("DROP TABLE ids").unwrap()
+  db.close_checked().unwrap()
+}
+
+///|
+test "checked SQLite errors retain the full code when the page limit is reached" {
+  let db = @sqlite.Database::open_checked(":memory:").unwrap()
+  db
+  .exec_checked("CREATE TABLE payload (value BLOB); PRAGMA max_page_count=2;")
+  .unwrap()
+  match db.exec_checked("INSERT INTO payload VALUES (zeroblob(1048576))") {
+    Err(error) => assert_eq(error.code, 13)
+    Ok(_) => abort("A BLOB exceeding the page limit should fail")
+  }
+  db.close_checked().unwrap()
+}
