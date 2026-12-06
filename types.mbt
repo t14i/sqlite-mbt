@@ -70,3 +70,21 @@ fn[T] checked_option(result : Result[T, SqliteError]) -> T? {
     Err(_) => None
   }
 }
+
+///|
+pub(all) enum OpenMode {
+  ReadOnly
+  ReadWriteExisting
+  ReadWriteCreate
+}
+
+///|
+fn invalid_open_path(path : String, mode : OpenMode) -> SqliteError? {
+  if path.contains("\u0000") {
+    Some(sqlite_error(21, b"SQLite path contains NUL"))
+  } else if path == ":memory:" && !(mode is ReadWriteCreate) {
+    Some(sqlite_error(14, b"The in-memory database must be created"))
+  } else {
+    None
+  }
+}

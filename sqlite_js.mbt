@@ -172,14 +172,42 @@ pub struct Database {
 }
 
 ///|
+#borrow(path, mode)
+extern "js" fn node_sqlite_file_uri(path : String, mode : String) -> String =
+  #| (path, mode) => {
+  #|   const url = process.getBuiltinModule("node:url").pathToFileURL(path);
+  #|   url.searchParams.set("mode", mode);
+  #|   return url.href;
+  #| }
+
+///|
 pub fn Database::open_checked(path : String) -> Result[Database, SqliteError] {
+  Database::open_with_mode(path, ReadWriteCreate)
+}
+
+///|
+pub fn Database::open_with_mode(
+  path : String,
+  mode : OpenMode,
+  no_follow? : Bool = false,
+) -> Result[Database, SqliteError] {
+  if invalid_open_path(path, mode) is Some(error) {
+    return Err(error)
+  }
+  if no_follow {
+    return Err(sqlite_error(21, b"The Node SQLite API does not expose no-follow open"))
+  }
   let opts = js_new_object()
   js_set(opts, "returnArrays", to_any_bool(true))
-  call_checked(default_sqlite_constructor, "", [to_any_string(path), opts]).map(fn(
-      db,
-    ) {
-      { db, state: DbState::new(), }
-    },
+  js_set(opts, "readOnly", to_any_bool(mode is ReadOnly))
+  let mode = match mode {
+    ReadOnly => "ro"
+    ReadWriteExisting => "rw"
+    ReadWriteCreate => "rwc"
+  }
+  let location = if path == ":memory:" { path } else { node_sqlite_file_uri(path, mode) }
+  call_checked(default_sqlite_constructor, "", [to_any_string(location), opts]).map(
+    fn(db) { { db, state: DbState::new() } },
   )
 }
 

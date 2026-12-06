@@ -383,12 +383,26 @@ fn Database::record_code(
 
 ///|
 pub fn Database::open_checked(path : String) -> Result[Database, SqliteError] {
-  let codes : FixedArray[Int32] = [0]
-  let db = sqlite_open_retained(
-    cstring(path),
-    SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE,
-    codes,
-  )
+  Database::open_with_mode(path, ReadWriteCreate)
+}
+
+///|
+pub fn Database::open_with_mode(
+  path : String,
+  mode : OpenMode,
+  no_follow? : Bool = false,
+) -> Result[Database, SqliteError] {
+  if invalid_open_path(path, mode) is Some(error) {
+    return Err(error)
+  }
+  let access = match mode {
+    ReadOnly => SQLITE_OPEN_READONLY
+    ReadWriteExisting => SQLITE_OPEN_READWRITE
+    ReadWriteCreate => SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+  }
+  let flags = access | (if no_follow { 0x01000000 } else { 0 })
+  let codes : FixedArray[Int] = [0]
+  let db = sqlite_open_retained(cstring(path), flags, codes)
   let code = codes[0]
   if code == SQLITE_OK {
     return Ok({ handle: db, state: DbState::new(), })
