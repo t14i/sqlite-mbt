@@ -536,6 +536,19 @@ pub fn Statement::bind(self : Statement, idx : Int32, value : SqlValue) -> Bool 
 }
 
 ///|
+pub fn Statement::clear_bindings_checked(self : Statement) -> Result[Unit, SqliteError] {
+  let state = self.state
+  if state.stmt is None {
+    return state.owner.state.record(Err(closed_error()))
+  }
+  if state.cursor is Some(_) {
+    return state.owner.state.record(Err(sqlite_error(21, b"Reset the active SQLite cursor before clearing bindings")))
+  }
+  state.bound.clear()
+  state.owner.state.record(Ok(()))
+}
+
+///|
 pub fn Statement::bind_all(self : Statement, values : Array[SqlValue]) -> Bool {
   for i = 0; i < values.length(); i = i + 1 {
     if !self.bind(i + 1, values[i]) {

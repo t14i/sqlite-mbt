@@ -699,6 +699,14 @@ pub fn Statement::bind(self : Statement, idx : Int32, value : SqlValue) -> Bool 
 }
 
 ///|
+pub fn Statement::clear_bindings_checked(self : Statement) -> Result[Unit, SqliteError] {
+  if self.finalized {
+    return self.owner.state.record(Err(closed_error()))
+  }
+  self.owner.record_code(sqlite_clear_bindings(self.stmt))
+}
+
+///|
 pub fn Statement::bind_all(self : Statement, values : Array[SqlValue]) -> Bool {
   for i = 0; i < values.length(); i = i + 1 {
     if !self.bind(i + 1, values[i]) {
