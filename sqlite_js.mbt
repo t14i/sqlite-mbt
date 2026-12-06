@@ -337,9 +337,13 @@ pub fn Database::busy_timeout(self : Database, ms : Int) -> Bool {
 }
 
 ///|
+#borrow(db)
+extern "js" fn node_get_autocommit(db : NodeDatabaseSync) -> Bool =
+  #| (db) => !db.isOpen || !db.isTransaction
+
+///|
 pub fn Database::get_autocommit(self : Database) -> Bool {
-  let _ = self
-  true
+  node_get_autocommit(self.db)
 }
 
 ///|

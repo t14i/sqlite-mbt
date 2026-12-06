@@ -126,3 +126,32 @@ test "Node reports a SQLite error when its iterator reaches the failing row" {
   query.finalize()
   assert_eq(db.errcode(), 1)
 }
+
+///|
+test "Node autocommit follows SQLite transactions and implicit rollback" {
+  let db = Database::open(":memory:").unwrap()
+  assert_true(db.get_autocommit())
+  assert_true(db.begin_immediate())
+  assert_false(db.get_autocommit())
+  assert_true(db.savepoint("nested"))
+  assert_false(db.get_autocommit())
+  assert_true(db.release("nested"))
+  assert_false(db.get_autocommit())
+  assert_true(db.commit())
+  assert_true(db.get_autocommit())
+
+  assert_true(db.exec("BEGIN"))
+  assert_false(db.get_autocommit())
+  assert_true(db.rollback())
+  assert_true(db.get_autocommit())
+
+  assert_true(db.exec("CREATE TABLE unique_ids (id INTEGER PRIMARY KEY)"))
+  assert_true(db.exec("INSERT INTO unique_ids VALUES (1)"))
+  assert_true(db.exec("BEGIN"))
+  assert_false(db.get_autocommit())
+  assert_false(db.exec("INSERT OR ROLLBACK INTO unique_ids VALUES (1)"))
+  assert_true(db.get_autocommit())
+  assert_eq(db.extended_errcode(), 1555)
+  db.close()
+  assert_true(db.get_autocommit())
+}
