@@ -67,8 +67,8 @@ int32_t sqlite_stmt_is_null(sqlite3_stmt* ptr) {
 }
 
 // Close database
-void sqlite_close(sqlite3* db) {
-    sqlite3_close(db);
+int32_t sqlite_close(sqlite3* db) {
+    return sqlite3_close(db);
 }
 
 // Execute SQL (no result). Returns 0 on success

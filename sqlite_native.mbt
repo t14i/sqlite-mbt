@@ -29,7 +29,7 @@ extern "C" fn sqlite_is_null(ptr : Sqlite3) -> Int = "sqlite_is_null"
 
 ///|
 #borrow(db)
-extern "C" fn sqlite_close(db : Sqlite3) -> Unit = "sqlite_close"
+extern "C" fn sqlite_close(db : Sqlite3) -> Int = "sqlite_close"
 
 ///|
 #borrow(db, sql)
@@ -360,7 +360,7 @@ pub fn Database::open(path : String) -> Database? {
 
 ///|
 pub fn Database::close(self : Database) -> Unit {
-  sqlite_close(self.handle)
+  sqlite_close(self.handle) |> ignore
 }
 
 ///|
