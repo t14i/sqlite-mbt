@@ -98,8 +98,7 @@ pub fn sql_value_to_any(value : SqlValue) -> JsAny {
   match value {
     Null => js_null()
     Int(v) => to_any_int(v)
-    // Node.js SQLite doesn't support BigInt as bind parameter, convert to Number
-    Int64(v) => int64_to_number(v)
+    Int64(v) => to_any_int64(v)
     Double(v) => to_any_double(v)
     Text(v) => to_any_string(bytes_to_string(v))
     Blob(v) => to_any_bytes(v)
@@ -233,7 +232,7 @@ fn[T] Database::attempt(self : Database, action : () -> T) -> T? {
 
 ///|
 pub fn Database::open(path : String) -> Database? {
-  match sqlite_attempt(fn() { NodeDatabaseSync::new(path, returnArrays=true) }) {
+  match sqlite_attempt(fn() { NodeDatabaseSync::new(path) }) {
     Ok(db) => Some({ db, last_error: None })
     Err(_) => None
   }
@@ -251,7 +250,13 @@ pub fn Database::exec(self : Database, sql : String) -> Bool {
 
 ///|
 pub fn Database::prepare(self : Database, sql : String) -> Statement? {
-  match self.attempt(fn() { self.db.prepare(sql) }) {
+  match self.attempt(fn() {
+    let stmt = self.db.prepare(sql)
+    let value = to_any_stmt(stmt)
+    js_call1(value, "setReturnArrays", to_any_bool(true)) |> ignore
+    js_call1(value, "setReadBigInts", to_any_bool(true)) |> ignore
+    stmt
+  }) {
     Some(stmt) => Some({ state: statement_state_new(stmt, self) })
     None => None
   }
@@ -304,7 +309,10 @@ pub fn Database::last_insert_rowid(self : Database) -> Int64 {
     Some(stmt) => {
       let mut result : Int64 = 0L
       if stmt.step() {
-        result = stmt.column_int(0).to_int64()
+        result = match stmt.column(0) {
+          Int64(value) => value
+          _ => 0L
+        }
       }
       stmt.finalize()
       result

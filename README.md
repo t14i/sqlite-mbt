@@ -23,7 +23,7 @@ SQLite database bindings for MoonBit - supports both **native** (C FFI) and **Ja
 
 ### JavaScript target
 
-- Node.js 22.5.0+ (requires `node:sqlite` built-in module)
+- Node.js 22.16.0+ (requires `node:sqlite` built-in module)
 
 ## Installation
 
@@ -177,13 +177,9 @@ pub enum SqlValue {
 
 ### Known Differences
 
-1. **Integer column type**: Native returns `Int64`, JS returns `Int` for integer columns via `column()`.
+1. **Error handling**: JS target has limited error information. Use try-catch for JS error handling.
 
-2. **Int64 binding**: Node.js SQLite doesn't support BigInt as bind parameter. Int64 values are converted to Number (may lose precision for very large integers).
-
-3. **Error handling**: JS target has limited error information. Use try-catch for JS error handling.
-
-4. **Low-level API**: Native target exposes low-level C FFI functions (e.g., `sqlite_*`). These are not available on JS target.
+2. **Low-level API**: Native target exposes low-level C FFI functions (e.g., `sqlite_*`). These are not available on JS target.
 
 ## License
 

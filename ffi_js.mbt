@@ -32,7 +32,7 @@ pub extern "js" fn to_any_int(v : Int) -> JsAny =
 
 ///|
 pub extern "js" fn to_any_int64(v : Int64) -> JsAny =
-  #| (v) => v
+  #| (v) => BigInt.asIntN(64, v)
 
 ///|
 pub extern "js" fn to_any_double(v : Double) -> JsAny =
@@ -58,7 +58,7 @@ pub extern "js" fn from_any_int(v : JsAny) -> Int =
 ///|
 #borrow(v)
 pub extern "js" fn from_any_int64(v : JsAny) -> Int64 =
-  #| (v) => v
+  #| (v) => BigInt.asUintN(64, v)
 
 ///|
 #borrow(v)
@@ -146,7 +146,7 @@ pub extern "js" fn is_uint8array(v : JsAny) -> Bool =
 ///|
 #borrow(v)
 pub extern "js" fn bigint_to_number(v : JsAny) -> Int =
-  #| (v) => Number(v)
+  #| (v) => Number(BigInt.asIntN(32, v))
 
 ///|
 pub extern "js" fn int64_to_number(v : Int64) -> JsAny =

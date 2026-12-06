@@ -37,3 +37,33 @@ test "Node open and prepare return failure through the MoonBit API" {
   assert_false(db.exec("SELECT 1"))
   assert_true(db.errcode() != 0)
 }
+
+///|
+test "Node bound SQLite INTEGER preserves all signed Int64 bits" {
+  let db = Database::open(":memory:").unwrap()
+  defer db.close()
+  assert_true(db.exec("CREATE TABLE integers (id INTEGER PRIMARY KEY) STRICT"))
+  let insert = db.prepare("INSERT INTO integers VALUES (?)").unwrap()
+  defer insert.finalize()
+  let query = db.prepare("SELECT id FROM integers WHERE id = ?").unwrap()
+  defer query.finalize()
+  for expected in [
+    9007199254740993L,
+    -9007199254740993L,
+    9223372036854775807L,
+    -9223372036854775807L - 1L,
+  ] {
+    assert_true(insert.bind(1, Int64(expected)))
+    assert_true(insert.execute())
+    assert_eq(db.last_insert_rowid(), expected)
+    assert_true(query.bind(1, Int64(expected)))
+    assert_true(query.step())
+    guard query.column(0) is Int64(value) else {
+      abort("SQLite INTEGER must be returned as Int64")
+    }
+    assert_eq(value, expected)
+    assert_eq(query.column_int(0), expected.to_int())
+    assert_false(query.step())
+    query.reset()
+  }
+}
